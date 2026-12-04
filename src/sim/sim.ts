@@ -6,7 +6,7 @@
  */
 import { CONFIG } from '../config';
 import { fastDist } from '../shared/geo';
-import type { AnyMsg, BuildingInfo, PersonInfo, PersonRef, RegionInfo, RegionsMsg, StatsMsg } from '../shared/messages';
+import type { AnyMsg, BuildingInfo, ClockMsg, PersonInfo, PersonRef, RegionInfo, RegionsMsg, StatsMsg } from '../shared/messages';
 import { KIND_NAMES, ROLE, STAGES, STATES, type RegionSimPayload, type TilePayload } from '../shared/types';
 import { pathPos, Router } from '../path/router';
 import { Building, buildingsFromPayload } from '../world/buildings';
@@ -85,6 +85,14 @@ export class Sim {
   seed: number;
   /** False until a world is created or loaded: no regions load, nothing runs. */
   started = false;
+  /** Time stands still until the regions requested at start have loaded. */
+  holding = false;
+  private holdSince = 0;
+  /** A new world's clock is set to the real time when it first runs. */
+  private fresh = false;
+  /** Sim seconds of a year skip still to run, and its size. */
+  skipLeft = 0;
+  skipTotal = 0;
 
   constructor(public post: Post, seed = CONFIG.seed) {
     this.seed = seed;
@@ -98,8 +106,9 @@ export class Sim {
   get now() {
     return this.clock.t + this.clock.acc;
   }
+  /** Day steps with no travel: only while skipping years. */
   isFast() {
-    return this.clock.speed > CONFIG.movementSpeedLimit;
+    return this.skipLeft > 0;
   }
 
   // =====================================================================
@@ -290,11 +299,12 @@ export class Sim {
 
   findSchool(lng: number, lat: number): Building | null {
     if (!this.roleIdx) return null;
-    const id = this.roleIdx.school.nearest(lng, lat, CONFIG.life.schoolRadius, this.bpos, (id) => {
+    // Building ids can be negative (Overture footprints), so no -1 "not found" sentinel here.
+    const [id] = this.roleIdx.school.kNearest(lng, lat, CONFIG.life.schoolRadius, 1, this.bpos, (id) => {
       const b = this.buildings.get(id);
       return !!b && b.seatsFree > 0;
     });
-    return id >= 0 ? this.buildings.get(id)! : null;
+    return id != null ? this.buildings.get(id)! : null;
   }
 
   leisureNear(homeId: number): number[] {
@@ -458,8 +468,64 @@ export class Sim {
     if (!this.started) return;
     if (this.interCity.dirty) this.interCity.rebuild();
     if (this.graphDirty) this.rebuildWorld();
-    if (!this.clock.paused) this.advance((realMs / 1000) * this.clock.speed, 12);
+    if (this.holding) {
+      // The region manager requests regions once a second; wait for that, then for every download.
+      if (performance.now() - this.holdSince < 1500 || this.anyLoading()) return;
+      this.holding = false;
+      if (this.fresh) {
+        this.fresh = false;
+        const c = Clock.at(new Date());
+        c.speed = this.clock.speed;
+        c.paused = this.clock.paused;
+        this.clock = c;
+        this.lastDay = c.day;
+      }
+    }
+    // No time passes while any region is still loading (moving the camera to new ground included).
+    if (this.anyLoading()) return;
+    if (this.skipLeft > 0) {
+      const t0 = this.clock.t;
+      this.advance(this.skipLeft, CONFIG.skipBudgetMs);
+      this.skipLeft -= this.clock.t - t0;
+      if (this.skipLeft <= 0) this.endSkip();
+    } else if (!this.clock.paused) this.advance((realMs / 1000) * this.clock.speed, 12);
     if (!this.isFast()) this.router.process(CONFIG.routeBudgetMs, (job, path) => this.onRoute(job.personId, job.target, path));
+  }
+
+  private anyLoading() {
+    for (const r of this.regions.all()) if (r.loading && !r.detail) return true;
+    return false;
+  }
+
+  /** Jump ahead: life, births, deaths and migration run on day steps; travel is skipped. */
+  beginSkip(simSeconds: number) {
+    if (simSeconds <= 0) return;
+    if (!this.isFast()) {
+      // Everyone in transit gets where they were going; migrations complete.
+      this.skipLeft = simSeconds;
+      this.router.filterQueue(() => false);
+      for (const hh of [...this.households.values()]) if (hh.migrating) arriveHousehold(this, hh);
+      for (const p of this.alive) {
+        p.routePending = false;
+        if (p.path) this.arrive(p);
+      }
+    }
+    this.skipLeft = simSeconds;
+    this.skipTotal = simSeconds;
+  }
+
+  endSkip() {
+    if (!this.isFast()) return;
+    this.skipLeft = 0;
+    this.skipTotal = 0;
+    // Resume from wherever the routine says everyone is now.
+    const c = this.clock;
+    for (const p of this.alive) {
+      if (p.state === 'MIGRATING' || this.dormant(p)) continue;
+      const goal = goalFor(this, p, c.minuteOfDay, c.day, c.weekend);
+      const b = goal.b != null ? this.buildings.get(goal.b) : undefined;
+      if (b) this.teleport(p, b, goal.state);
+    }
   }
 
   /** Advance the sim by `simSeconds`, spending at most `budgetMs` of CPU. */
@@ -483,7 +549,6 @@ export class Sim {
         }
       }
     } else {
-      c.acc = 0;
       let left = simSeconds;
       while (left > 0) {
         const toNextDay = DAY - (c.t % DAY);
@@ -651,7 +716,7 @@ export class Sim {
     this.lastYearDeaths = this.yearDeaths;
     this.yearBirths = 0;
     this.yearDeaths = 0;
-    this.worldHistory.push({ year: this.clock.year - 1, pop: world });
+    this.worldHistory.push({ year: this.clock.simYear - 1, pop: world });
     if (this.worldHistory.length > 500) this.worldHistory.shift();
   }
 
@@ -669,67 +734,58 @@ export class Sim {
   // =====================================================================
 
   setSpeed(index: number) {
-    const wasFast = this.isFast();
     this.speedIndex = Math.max(0, Math.min(CONFIG.speeds.length - 1, index));
     this.clock.speed = CONFIG.speeds[this.speedIndex];
-    const fast = this.isFast();
-    if (fast && !wasFast) {
-      // Everyone in transit gets where they were going; migrations complete.
-      this.router.filterQueue(() => false);
-      for (const hh of [...this.households.values()]) if (hh.migrating) arriveHousehold(this, hh);
-      for (const p of this.alive) {
-        p.routePending = false;
-        if (p.path) this.arrive(p);
-      }
-    } else if (!fast && wasFast) {
-      // Resume movement from wherever the routine says they are now.
-      const c = this.clock;
-      for (const p of this.alive) {
-        if (p.state === 'MIGRATING' || this.dormant(p)) continue;
-        const goal = goalFor(this, p, c.minuteOfDay, c.day, c.weekend);
-        const b = goal.b != null ? this.buildings.get(goal.b) : undefined;
-        if (b) this.teleport(p, b, goal.state);
-      }
-    }
   }
 
   // =====================================================================
   // User actions
   // =====================================================================
 
-  spawn(m: { lng: number; lat: number; buildingId?: number; age?: number; sex?: 'M' | 'F' }) {
+  /** People appear exactly where the click was, each with the nearest free home, then follow their routine. */
+  spawn(m: { lng: number; lat: number; buildingId?: number; age?: number; sex?: 'M' | 'F'; count?: number }) {
     const r = this.regions.at(m.lng, m.lat);
     if (!r.detail) {
       this.toast('Region not loaded', 'warn');
       return;
     }
     const rng = this.rng;
-    const sex = m.sex ?? (rng.chance(0.5) ? 'M' : 'F');
-    const age = m.age ?? Math.round(rng.range(18, 45));
-    let home: Building | null = null;
-    if (m.buildingId != null) {
-      const b = this.buildings.get(m.buildingId);
-      if (b && b.has(ROLE.HOME) && b.homesFree > 0) home = b;
+    const n = Math.max(1, Math.min(1000, Math.round(m.count ?? 1)));
+    const ids: number[] = [];
+    let homeless = 0;
+    for (let i = 0; i < n; i++) {
+      const sex = m.sex ?? (rng.chance(0.5) ? 'M' : 'F');
+      const age = m.age ?? Math.round(rng.range(18, 45));
+      let home: Building | null = null;
+      if (m.buildingId != null) {
+        const b = this.buildings.get(m.buildingId);
+        if (b && b.has(ROLE.HOME) && b.homesFree > 0) home = b;
+      }
+      home ??= this.findHome([m.lng, m.lat], 3000);
+      const hh = this.newHousehold();
+      if (home) this.setHome(hh, home.id);
+      else homeless++;
+      // A small scatter so a crowd doesn't draw as one dot.
+      const s = n > 1 ? 0.00005 * Math.sqrt(n) : 0;
+      const p = this.createPerson({
+        sex,
+        birthDay: this.clock.day - age * YEAR_DAYS - rng.int(YEAR_DAYS),
+        first: firstName(rng, sex),
+        last: surname(rng),
+        household: hh,
+        at: null,
+        pos: [m.lng + rng.range(-s, s), m.lat + rng.range(-s, s) * 0.7],
+        regionId: home ? home.regionId : r.id,
+      });
+      this.ensureAssignments(p);
+      ids.push(p.id);
     }
-    home ??= this.findHome([m.lng, m.lat], 3000);
-    const hh = this.newHousehold();
-    if (home) this.setHome(hh, home.id);
-    const p = this.createPerson({
-      sex,
-      birthDay: this.clock.day - age * YEAR_DAYS - rng.int(YEAR_DAYS),
-      first: firstName(rng, sex),
-      last: surname(rng),
-      household: hh,
-      at: home ? home.id : null,
-      pos: home ? home.pos : [m.lng, m.lat],
-      regionId: home ? home.regionId : r.id,
-    });
-    this.ensureAssignments(p);
     this.pinIfNew(r);
-    if (!home) this.toast('No vacant home', 'warn');
-    this.post({ type: 'spawned', ids: [p.id] });
+    if (homeless) this.toast(n === 1 ? 'No vacant home' : `${homeless} homeless`, 'warn');
+    this.post({ type: 'spawned', ids });
   }
 
+  /** Families of N people around a point (used by the headless check). */
   seedPeople(m: { n: number; lng: number; lat: number }) {
     const r = this.regions.at(m.lng, m.lat);
     if (!r.detail) {
@@ -786,35 +842,6 @@ export class Sim {
     this.regions.view = v;
   }
 
-  routeDebug(a: [number, number], b: [number, number]) {
-    const g = this.router.graph;
-    if (!g || !g.nodeCount) {
-      this.post({ type: 'routeResult', ok: false, reason: 'No streets loaded' });
-      return;
-    }
-    const s = g.nearestNode(a[0], a[1], 2000), d = g.nearestNode(b[0], b[1], 2000);
-    if (s < 0 || d < 0) {
-      this.post({ type: 'routeResult', ok: false, reason: 'No street nearby' });
-      return;
-    }
-    const t0 = performance.now();
-    const drive = this.router.route(a, s, d, b, MODE.DRIVE);
-    const walk = this.router.route(a, s, d, b, MODE.WALK);
-    const ms = performance.now() - t0;
-    const best = drive ?? walk;
-    if (!best) {
-      this.post({ type: 'routeResult', ok: false, reason: 'No route' });
-      return;
-    }
-    this.post({
-      type: 'routeResult',
-      ok: true,
-      drive: drive ? { pts: drive.pts, dist: drive.dist, time: drive.total } : null,
-      walk: walk ? { pts: walk.pts, dist: walk.dist, time: walk.total } : null,
-      ms,
-    });
-  }
-
   // =====================================================================
   // Output to the main thread
   // =====================================================================
@@ -826,7 +853,7 @@ export class Sim {
     const ids = new Int32Array(n);
     const now = this.now;
     const fast = this.isFast();
-    const homeOnly = this.clock.speed >= CONFIG.homeOnlySpeed;
+    const homeOnly = fast;
     const c = this.clock;
     for (let i = 0; i < n; i++) {
       const p = this.alive[i];
@@ -870,6 +897,23 @@ export class Sim {
     this.post({ type: 'snapshot', t: now, n, pos, meta, ids, follow }, [pos.buffer, meta.buffer, ids.buffer]);
   }
 
+  clockState(): ClockMsg {
+    return {
+      type: 'clock',
+      date: this.clock.format(),
+      year: this.clock.year,
+      speedIndex: this.speedIndex,
+      paused: this.clock.paused,
+      holding: this.started && (this.holding || this.anyLoading()),
+      skip: this.skipLeft > 0 ? { done: 1 - this.skipLeft / this.skipTotal, years: Math.round(this.skipTotal / (365.2425 * DAY)) } : null,
+      lagging: this.lagging,
+    };
+  }
+
+  postClock() {
+    this.post(this.clockState());
+  }
+
   postStats() {
     this.countResidents();
     let adults = 0, employed = 0, ageSum = 0, migrating = 0, world = 0, agg = 0, activeN = 0;
@@ -894,13 +938,7 @@ export class Sim {
     const hits = this.router.hits, total = hits + this.router.misses;
     const msg: StatsMsg = {
       type: 'stats',
-      date: this.clock.format(),
       year: this.clock.year,
-      speed: this.clock.speed,
-      speedIndex: this.speedIndex,
-      paused: this.clock.paused,
-      fast: this.isFast(),
-      lagging: this.lagging,
       activePop: this.alive.length - migrating,
       worldPop: world,
       migrating,
@@ -974,7 +1012,7 @@ export class Sim {
     const p = this.persons.get(id);
     if (p) return { id, name: p.name, age: p.ageYears(today), alive: true };
     const d = this.graveyard.get(id);
-    if (d) return { id, name: d.name, age: Math.floor((d.deathDay - d.birthDay) / YEAR_DAYS), alive: false, note: `died ${Clock.dateOf(d.deathDay, CONFIG.startYear)}` };
+    if (d) return { id, name: d.name, age: Math.floor((d.deathDay - d.birthDay) / YEAR_DAYS), alive: false, note: `died ${Clock.dateOf(d.deathDay, this.clock.startYear)}` };
     return { id, name: 'someone', alive: false, note: 'left' };
   }
 
@@ -1001,7 +1039,7 @@ export class Sim {
       name: p ? p.name : d!.name,
       sex: p ? p.sex : d!.sex,
       age: p ? p.ageYears(today) : Math.floor((d!.deathDay - d!.birthDay) / YEAR_DAYS),
-      born: Clock.dateOf(p ? p.birthDay : d!.birthDay, CONFIG.startYear),
+      born: Clock.dateOf(p ? p.birthDay : d!.birthDay, this.clock.startYear),
       household: [],
       partner: partnerId != null ? this.ref(partnerId) : null,
       parents: parentIds.map((x) => this.ref(x)),
@@ -1012,7 +1050,7 @@ export class Sim {
       pos: null,
     };
     if (!p) {
-      base.died = Clock.dateOf(d!.deathDay, CONFIG.startYear);
+      base.died = Clock.dateOf(d!.deathDay, this.clock.startYear);
       return base;
     }
     const r = this.regions.get(p.regionId);
@@ -1155,7 +1193,7 @@ export class Sim {
       version: 1,
       seed: this.seed,
       rng: this.rng.state(),
-      clock: { t: this.clock.t },
+      clock: { t: this.clock.t, acc: this.clock.acc, startYear: this.clock.startYear },
       speedIndex: this.speedIndex,
       nextPersonId: this.nextPersonId,
       nextHouseholdId: this.nextHouseholdId,
@@ -1179,8 +1217,12 @@ export class Sim {
     if (s.format !== SAVE_FORMAT) throw new Error('Not a World Sim save file.');
     this.reset(s.seed ?? CONFIG.seed);
     this.started = true;
+    this.holding = true;
+    this.holdSince = performance.now();
     this.rng = new Rng(s.rng);
+    this.clock = new Clock(s.clock.startYear ?? CONFIG.startYear);
     this.clock.t = s.clock.t;
+    this.clock.acc = s.clock.acc ?? 0;
     this.lastDay = this.clock.day;
     this.nextPersonId = s.nextPersonId;
     this.nextHouseholdId = s.nextHouseholdId;
@@ -1251,9 +1293,13 @@ export class Sim {
     for (const r of this.regions.active()) this.post({ type: 'regionDeactivated', id: r.id });
     this.seed = seed;
     this.rng = new Rng(seed);
-    this.clock = new Clock(CONFIG.startYear);
+    this.speedIndex = CONFIG.defaultSpeedIndex;
+    this.clock = Clock.at(new Date());
     this.clock.speed = CONFIG.speeds[this.speedIndex];
     this.lastDay = this.clock.day;
+    this.holding = false;
+    this.fresh = false;
+    this.skipLeft = this.skipTotal = 0;
     this.persons.clear();
     this.alive = [];
     this.households.clear();
@@ -1276,6 +1322,9 @@ export class Sim {
   newWorld(center: [number, number], seed = CONFIG.seed) {
     this.reset(seed);
     this.started = true;
+    this.holding = true;
+    this.fresh = true;
+    this.holdSince = performance.now();
     const r = this.regions.at(center[0], center[1]);
     r.pinned = true;
     r.lastWanted = performance.now();
@@ -1319,8 +1368,11 @@ export class Sim {
       case 'spawn':
         this.spawn(m as never);
         break;
-      case 'seed':
-        this.seedPeople(m as never);
+      case 'skip':
+        if (this.started && !this.holding) this.beginSkip(this.clock.yearsAhead(Math.max(0, Math.min(CONFIG.maxSkipYears, Math.round(+m.years || 0)))));
+        break;
+      case 'cancelSkip':
+        this.endSkip();
         break;
       case 'inspectPerson': {
         const info = this.personInfo(m.id);
@@ -1349,11 +1401,8 @@ export class Sim {
         if (info) this.post(info);
         break;
       }
-      case 'route':
-        this.routeDebug(m.a, m.b);
-        break;
       case 'save':
-        this.post({ type: 'saveData', data: this.save(), reason: m.reason });
+        this.post({ type: 'saveData', data: this.save(), gen: m.gen });
         break;
       case 'load':
         try {

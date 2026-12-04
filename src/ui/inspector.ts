@@ -41,7 +41,8 @@ export function sparkline(values: number[], w = 280, h = 46): string {
 }
 
 export function initInspector(a: InspectorActions) {
-  const el = document.getElementById('inspector')!;
+  const dock = document.getElementById('inspector')!;
+  const el = document.getElementById('inspector-body')!;
   let followed: number | null = null;
 
   el.addEventListener('click', (e) => {
@@ -133,24 +134,24 @@ export function initInspector(a: InspectorActions) {
         ${b.jobCap ? `<dt>Workers</dt><dd>${cap(b.workers, b.jobCap)}</dd>` : ''}
         ${b.schoolCap ? `<dt>Pupils</dt><dd>${cap(b.students, b.schoolCap)}</dd>` : ''}
         <dt>Region</dt><dd>${esc(b.region)}</dd>
-        <dt>OSM</dt><dd><a class="link" href="https://www.openstreetmap.org/way/${b.id}" target="_blank" rel="noreferrer">way ${b.id}</a></dd>
+        <dt>Source</dt><dd>${b.id > 0 ? `<a class="link" href="https://www.openstreetmap.org/way/${b.id}" target="_blank" rel="noreferrer">OSM way ${b.id}</a>` : b.id < -(2 ** 52 + 2 ** 21) ? 'Address register' : 'Overture footprint'}</dd>
       </dl>
       ${b.residents.length ? `<h3>Residents</h3><div class="tree"><div class="gen">${b.residents.map(chip).join('')}</div></div>` : ''}`;
   }
 
   return {
     show(info: PersonInfo | RegionInfo | BuildingInfo) {
-      el.classList.remove('hidden');
+      dock.classList.remove('hidden');
       if (info.type === 'personInfo') person(info);
       else if (info.type === 'regionInfo') region(info);
       else building(info);
     },
     missing(text: string) {
-      el.classList.remove('hidden');
+      dock.classList.remove('hidden');
       el.innerHTML = `<div class="insp-head"><div><h2>Gone</h2><div class="sub">${esc(text)}</div></div><button class="close" data-action="close">×</button></div>`;
     },
     hide() {
-      el.classList.add('hidden');
+      dock.classList.add('hidden');
     },
     setFollowed(id: number | null) {
       followed = id;

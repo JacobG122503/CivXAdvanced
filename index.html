@@ -10,89 +10,80 @@
     <div id="map"></div>
 
     <header id="topbar" class="glass">
-      <div class="brand">World&nbsp;Sim</div>
       <div class="clock">
         <div id="date">—</div>
-        <div id="mode" class="badge">loading</div>
+        <div id="mode" class="badge"></div>
       </div>
       <div class="time">
         <button id="play" class="icon" title="Space">⏸</button>
-        <input id="speed" type="range" min="0" max="11" step="1" />
-        <div id="speed-label" class="speed-label">—</div>
+        <div class="seg" id="speeds"></div>
+      </div>
+      <div class="skip" id="skip">
+        <input id="skip-years" type="number" min="1" max="500" value="10" title="Years" />
+        <span class="dim">yr</span>
+        <button id="skip-btn">Skip</button>
+        <div id="skip-progress" class="hidden"><div class="bar"><div></div></div><button id="skip-cancel" class="icon" title="Esc">■</button></div>
       </div>
       <div id="loading" class="loading"></div>
     </header>
 
-    <aside id="tools" class="glass panel">
-      <section>
-        <h3>Tool</h3>
-        <div class="seg" id="tool-seg">
-          <button data-tool="inspect" class="on" title="I">Inspect</button>
-          <button data-tool="spawn" title="S">Spawn</button>
-          <button data-tool="route" title="R">Route</button>
-        </div>
-      </section>
+    <aside id="tools" class="dock left">
+      <button class="handle">‹</button>
+      <div class="glass dock-body">
+        <section>
+          <button id="spawn-btn" class="tool" title="S">Spawn</button>
+          <div id="spawn-opts" class="dropdown hidden">
+            <div class="row"><label>Count</label><input id="spawn-count" type="number" min="1" max="1000" value="1" /></div>
+            <div class="row">
+              <label>Sex</label>
+              <select id="spawn-sex"><option value="">Random</option><option value="F">Female</option><option value="M">Male</option></select>
+            </div>
+            <div class="row"><label>Age</label><input id="spawn-age" type="number" min="0" max="100" placeholder="18–45" /></div>
+          </div>
+        </section>
 
-      <section id="spawn-opts">
-        <h3>New person</h3>
-        <div class="row">
-          <label>Sex</label>
-          <select id="spawn-sex"><option value="">Random</option><option value="F">Female</option><option value="M">Male</option></select>
-        </div>
-        <div class="row">
-          <label>Age</label>
-          <input id="spawn-age" type="number" min="0" max="100" placeholder="random 18–45" />
-        </div>
-        <div class="row">
-          <label>Seed</label>
-          <input id="seed-n" type="number" min="1" max="20000" value="200" />
-          <button id="seed-btn">Seed here</button>
-        </div>
-      </section>
+        <section>
+          <h3>Layers</h3>
+          <div id="kind-toggles" class="chips"></div>
+          <label class="check"><input type="checkbox" id="t-agents" checked /> People</label>
+          <label class="check"><input type="checkbox" id="t-roads" checked /> Streets</label>
+          <label class="check"><input type="checkbox" id="t-intercity" checked /> Inter-city roads</label>
+          <label class="check"><input type="checkbox" id="t-markers" checked /> Region populations</label>
+          <label class="check"><input type="checkbox" id="t-flows" checked /> Migration flows</label>
+          <label class="check"><input type="checkbox" id="t-labels" checked /> Place labels</label>
+          <div class="row">
+            <label>People</label>
+            <select id="color-by"><option value="stage">Life stage</option><option value="state">Activity</option></select>
+          </div>
+          <div id="agent-legend" class="legend"></div>
+        </section>
 
-      <section>
-        <h3>Layers</h3>
-        <div id="kind-toggles" class="chips"></div>
-        <label class="check"><input type="checkbox" id="t-agents" checked /> People</label>
-        <label class="check"><input type="checkbox" id="t-roads" /> Streets (routing graph)</label>
-        <label class="check"><input type="checkbox" id="t-intercity" checked /> Inter-city roads</label>
-        <label class="check"><input type="checkbox" id="t-markers" checked /> Region populations</label>
-        <label class="check"><input type="checkbox" id="t-flows" checked /> Migration flows</label>
-        <label class="check"><input type="checkbox" id="t-labels" checked /> Place labels</label>
-        <div class="row">
-          <label>Colour people by</label>
-          <select id="color-by"><option value="stage">Life stage</option><option value="state">Activity</option></select>
-        </div>
-        <div id="agent-legend" class="legend"></div>
-      </section>
-
-      <section>
-        <h3>World</h3>
-        <div class="search">
-          <input id="search" type="search" placeholder="Search" />
-          <div id="search-results"></div>
-        </div>
-        <div class="btns">
-          <button id="overview">World overview</button>
-          <button id="go-start">Home region</button>
-        </div>
-        <div class="btns">
-          <button id="save">Save</button>
-          <button id="export">Export file</button>
-          <button id="import">Load file</button>
-        </div>
-        <div class="btns">
-          <button id="new-world">New world</button>
-          <button id="import-osm">Import OSM extract</button>
-        </div>
-        <input id="file-world" type="file" accept=".json,application/json" hidden />
-        <input id="file-osm" type="file" accept=".osm,.xml,.json" hidden />
-      </section>
+        <section>
+          <h3>World</h3>
+          <div class="search">
+            <input id="search" type="search" placeholder="Search" />
+            <div id="search-results"></div>
+          </div>
+          <div class="btns">
+            <button id="overview">Overview</button>
+            <button id="go-start">Home region</button>
+          </div>
+          <div class="btns">
+            <button id="new-world">New world</button>
+          </div>
+        </section>
+      </div>
     </aside>
 
-    <aside id="inspector" class="glass panel hidden"></aside>
+    <aside id="inspector" class="dock right hidden">
+      <button class="handle">›</button>
+      <div id="inspector-body" class="glass dock-body"></div>
+    </aside>
 
-    <section id="hud" class="glass"></section>
+    <section id="hud" class="dock right">
+      <button class="handle">›</button>
+      <div id="hud-body" class="glass dock-body"></div>
+    </section>
 
     <div id="picker" class="glass hidden">
       <h2>Start location</h2>
@@ -101,6 +92,14 @@
       <div id="pick-choice" class="hidden">
         <div><b id="pick-label"></b><div id="pick-coords" class="help"></div></div>
         <button id="pick-go" class="on">Start here</button>
+      </div>
+    </div>
+
+    <div id="loadscreen" class="hidden">
+      <div class="glass load-card">
+        <div class="load-head"><b>Loading</b><span id="load-pct"></span></div>
+        <div class="bar"><div id="load-bar"></div></div>
+        <div class="load-head dim"><span id="load-stage"></span><span id="load-eta"></span></div>
       </div>
     </div>
 

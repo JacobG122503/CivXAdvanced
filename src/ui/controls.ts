@@ -1,72 +1,95 @@
-/** Play/pause, speed slider and the live date readout. */
+/** Play/pause, the speed buttons, the year skip and the live date line. */
 import { CONFIG } from '../config';
-import type { StatsMsg } from '../shared/messages';
+import type { ClockMsg } from '../shared/messages';
 
-export function speedLabel(s: number): string {
-  if (s < 60) return `${s}×`;
-  if (s < 3600) return `${s / 60} min / s`;
-  if (s < 86400) return `${s / 3600} h / s`;
-  if (s < 604800) return `${s / 86400} day / s`;
-  if (s < 2592000) return `${s / 604800} week / s`;
-  if (s < 31536000) return `${s / 2592000} month / s`;
-  const y = s / 31536000;
-  return `${y} year${y > 1 ? 's' : ''} / s`;
+export interface TimeActions {
+  speed(index: number): void;
+  pause(paused: boolean): void;
+  skip(years: number): void;
+  cancelSkip(): void;
 }
 
-export function initControls(onSpeed: (i: number) => void, onPause: (p: boolean) => void) {
+export function initControls(a: TimeActions) {
   const play = document.getElementById('play') as HTMLButtonElement;
-  const speed = document.getElementById('speed') as HTMLInputElement;
-  const label = document.getElementById('speed-label')!;
+  const speeds = document.getElementById('speeds')!;
   const date = document.getElementById('date')!;
   const mode = document.getElementById('mode')!;
-  speed.max = String(CONFIG.speeds.length - 1);
-  speed.value = String(CONFIG.defaultSpeedIndex);
-  label.textContent = speedLabel(CONFIG.speeds[CONFIG.defaultSpeedIndex]);
+  const skipBox = document.getElementById('skip')!;
+  const years = document.getElementById('skip-years') as HTMLInputElement;
+  const progress = document.getElementById('skip-progress')!;
+  const bar = progress.querySelector('.bar > div') as HTMLElement;
   let paused = false;
-  let dragging = false;
+  let speedIndex = CONFIG.defaultSpeedIndex;
+  let skipping = false;
+  /** When the buttons last changed here; the worker's echo can lag behind. */
+  let touched = 0;
 
+  const buttons = CONFIG.speeds.map((s, i) => {
+    const b = document.createElement('button');
+    b.textContent = `${s}×`;
+    b.onclick = () => setSpeed(i);
+    speeds.appendChild(b);
+    return b;
+  });
+  const paint = () => {
+    touched = performance.now();
+    play.textContent = paused ? '▶' : '⏸';
+    buttons.forEach((b, i) => b.classList.toggle('on', i === speedIndex));
+  };
   const setPaused = (p: boolean) => {
     paused = p;
-    play.textContent = p ? '▶' : '⏸';
-    onPause(p);
+    paint();
+    a.pause(p);
+  };
+  const setSpeed = (i: number) => {
+    speedIndex = Math.max(0, Math.min(CONFIG.speeds.length - 1, i));
+    paint();
+    a.speed(speedIndex);
+    if (paused) setPaused(false);
+  };
+  const skip = () => {
+    const n = Math.round(Number(years.value));
+    if (n >= 1) a.skip(Math.min(CONFIG.maxSkipYears, n));
   };
   play.onclick = () => setPaused(!paused);
-  speed.oninput = () => {
-    dragging = true;
-    label.textContent = speedLabel(CONFIG.speeds[+speed.value]);
-    onSpeed(+speed.value);
+  document.getElementById('skip-btn')!.onclick = skip;
+  document.getElementById('skip-cancel')!.onclick = () => a.cancelSkip();
+  years.onkeydown = (e) => {
+    if (e.key === 'Enter') skip();
   };
-  speed.onchange = () => (dragging = false);
 
   window.addEventListener('keydown', (e) => {
     if ((e.target as HTMLElement).closest('input, select, textarea')) return;
     if (e.code === 'Space') {
       e.preventDefault();
       setPaused(!paused);
-    } else if (e.key === '+' || e.key === '=' || e.key === ']') {
-      speed.value = String(Math.min(+speed.max, +speed.value + 1));
-      speed.oninput?.(new Event('input'));
-      dragging = false;
-    } else if (e.key === '-' || e.key === '[') {
-      speed.value = String(Math.max(0, +speed.value - 1));
-      speed.oninput?.(new Event('input'));
-      dragging = false;
-    }
+    } else if (e.key === '+' || e.key === '=' || e.key === ']') setSpeed(speedIndex + 1);
+    else if (e.key === '-' || e.key === '[') setSpeed(speedIndex - 1);
+    else if (e.key === 'Escape' && skipping) a.cancelSkip();
   });
+  paint();
 
   return {
-    update(s: StatsMsg) {
-      date.textContent = s.date;
-      mode.textContent = s.paused ? 'paused' : s.fast ? 'fast' : 'movement';
-      mode.classList.toggle('lag', s.lagging);
-      if (s.lagging && !s.paused) mode.textContent += ' · lagging';
-      if (!dragging) {
-        speed.value = String(s.speedIndex);
-        label.textContent = speedLabel(s.speed);
-      }
-      if (s.paused !== paused) {
-        paused = s.paused;
-        play.textContent = paused ? '▶' : '⏸';
+    update(c: ClockMsg) {
+      date.textContent = c.date;
+      skipping = !!c.skip;
+      skipBox.classList.toggle('running', skipping);
+      progress.classList.toggle('hidden', !skipping);
+      if (c.skip) bar.style.width = `${(c.skip.done * 100).toFixed(1)}%`;
+      mode.textContent = c.holding
+        ? 'loading'
+        : c.skip
+          ? `skipping ${c.skip.years} yr · ${Math.floor(c.skip.done * 100)}%`
+          : c.paused
+            ? 'paused'
+            : c.lagging
+              ? 'lagging'
+              : '';
+      mode.classList.toggle('lag', c.lagging && !c.paused);
+      if ((c.paused !== paused || c.speedIndex !== speedIndex) && performance.now() - touched > 500) {
+        paused = c.paused;
+        speedIndex = c.speedIndex;
+        paint();
       }
     },
     setPaused,

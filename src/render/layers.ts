@@ -65,12 +65,9 @@ export class RenderState {
   personPath: Float64Array | null = null;
   personPos: [number, number] | null = null;
   selectedBuilding: { coords: Float64Array } | null = null;
-  route: { drive: Float64Array | null; walk: Float64Array | null; a: [number, number] | null; b: [number, number] | null } = {
-    drive: null, walk: null, a: null, b: null,
-  };
   toggles: Toggles = {
     kinds: [true, true, true, true, true, true, true],
-    roads: false,
+    roads: true,
     interCity: true,
     flows: true,
     markers: true,
@@ -297,40 +294,6 @@ export class RenderState {
         );
       }
     }
-
-    // Debug route.
-    const r = this.route;
-    const routePaths: { path: number[][]; color: RGBA }[] = [];
-    if (r.walk) routePaths.push({ path: toPairs(r.walk), color: [140, 255, 120, 230] });
-    if (r.drive) routePaths.push({ path: toPairs(r.drive), color: [60, 220, 255, 255] });
-    if (routePaths.length)
-      out.push(
-        new PathLayer({
-          id: 'route',
-          data: routePaths,
-          getPath: (d: { path: number[][] }) => d.path,
-          getColor: (d: { color: RGBA }) => d.color,
-          getWidth: 5,
-          widthUnits: 'pixels',
-          capRounded: true,
-          jointRounded: true,
-        } as never),
-      );
-    const pins = [r.a, r.b].filter(Boolean) as [number, number][];
-    if (pins.length)
-      out.push(
-        new ScatterplotLayer({
-          id: 'route-pins',
-          data: pins,
-          getPosition: (d: [number, number]) => d,
-          getRadius: 7,
-          radiusUnits: 'pixels',
-          getFillColor: [255, 255, 255, 255],
-          getLineColor: [0, 0, 0, 255],
-          stroked: true,
-          lineWidthMinPixels: 2,
-        }),
-      );
 
     // Selected person's route.
     if (this.personPath) {

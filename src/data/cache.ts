@@ -54,6 +54,20 @@ export async function idbPut(store: string, key: string, value: unknown): Promis
   }
 }
 
+export async function idbDelete(store: string, key: string): Promise<void> {
+  try {
+    const db = await open();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(store, 'readwrite');
+      tx.objectStore(store).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) {
+    console.warn('IndexedDB delete failed', e);
+  }
+}
+
 export async function idbKeys(store: string): Promise<string[]> {
   try {
     const db = await open();
@@ -83,3 +97,5 @@ export async function idbClear(store: string): Promise<void> {
 
 export const regionKey = (id: number) => `${CACHE_VERSION}:region:${id}`;
 export const tileKey = (id: number) => `${CACHE_VERSION}:tile:${id}`;
+/** Overture footprints for a region (buildings OSM lacks). */
+export const footprintKey = (id: number) => `${CACHE_VERSION}:footprints:${id}`;

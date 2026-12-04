@@ -11,15 +11,23 @@ export interface SnapshotMsg {
   ids: Int32Array;
 }
 
-export interface StatsMsg {
-  type: 'stats';
+/** Sent ~10 times a second: the date line and time controls. */
+export interface ClockMsg {
+  type: 'clock';
   date: string;
   year: number;
-  speed: number;
   speedIndex: number;
   paused: boolean;
-  fast: boolean;
+  /** Waiting for the start regions to load. */
+  holding: boolean;
+  /** A year skip in progress. */
+  skip: { done: number; years: number } | null;
   lagging: boolean;
+}
+
+export interface StatsMsg {
+  type: 'stats';
+  year: number;
   activePop: number;
   worldPop: number;
   migrating: number;

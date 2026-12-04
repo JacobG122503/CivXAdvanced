@@ -1,42 +1,51 @@
-/** Tool palette (inspect / spawn / route), new-person options, and "seed N". */
-export type Tool = 'inspect' | 'spawn' | 'route';
-
-export function initTools(onChange: (t: Tool) => void, onSeed: (n: number) => void) {
-  const seg = document.getElementById('tool-seg')!;
-  let tool: Tool = 'inspect';
-  const set = (t: Tool) => {
-    tool = t;
-    for (const b of seg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tool === t);
-    document.getElementById('map')!.style.cursor = t === 'inspect' ? '' : 'crosshair';
-    onChange(t);
+/** Spawn mode (inspect is the default): its button, options dropdown, cursor and shortcuts. */
+export function initSpawn() {
+  const btn = document.getElementById('spawn-btn')!;
+  const opts = document.getElementById('spawn-opts')!;
+  let on = false;
+  const set = (v: boolean) => {
+    on = v;
+    btn.classList.toggle('on', v);
+    opts.classList.toggle('hidden', !v);
+    document.body.classList.toggle('spawning', v);
   };
-  seg.addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest('button');
-    if (b?.dataset.tool) set(b.dataset.tool as Tool);
-  });
+  btn.onclick = () => set(!on);
   window.addEventListener('keydown', (e) => {
     if ((e.target as HTMLElement).closest('input, select, textarea') || e.metaKey || e.ctrlKey) return;
-    if (e.key === 'i') set('inspect');
-    if (e.key === 's') set('spawn');
-    if (e.key === 'r') set('route');
+    if (e.key === 's') set(!on);
+    else if (e.key === 'Escape' && on) set(false);
   });
-  document.getElementById('seed-btn')!.onclick = () => {
-    const n = Math.max(1, Math.min(20000, Number((document.getElementById('seed-n') as HTMLInputElement).value) || 100));
-    onSeed(n);
-  };
-  set('inspect');
+  const num = (id: string) => (document.getElementById(id) as HTMLInputElement).value;
   return {
-    get tool() {
-      return tool;
+    get on() {
+      return on;
     },
     set,
-    spawnOptions(): { age?: number; sex?: 'M' | 'F' } {
+    options(): { age?: number; sex?: 'M' | 'F'; count: number } {
       const sex = (document.getElementById('spawn-sex') as HTMLSelectElement).value;
-      const ageRaw = (document.getElementById('spawn-age') as HTMLInputElement).value;
+      const age = num('spawn-age');
       return {
         sex: sex === 'M' || sex === 'F' ? sex : undefined,
-        age: ageRaw === '' ? undefined : Math.max(0, Math.min(100, Math.round(Number(ageRaw)))),
+        age: age === '' ? undefined : Math.max(0, Math.min(100, Math.round(Number(age)))),
+        count: Math.max(1, Math.min(1000, Math.round(Number(num('spawn-count')) || 1))),
       };
     },
   };
+}
+
+/** Docks that slide off the screen edge and back; the choice is remembered. */
+export function initDocks(ids: string[]) {
+  for (const id of ids) {
+    const el = document.getElementById(id)!;
+    const handle = el.querySelector('.handle') as HTMLButtonElement;
+    const left = el.classList.contains('left');
+    const key = `ws.dock.${id}`;
+    const apply = (c: boolean) => {
+      el.classList.toggle('collapsed', c);
+      handle.textContent = c === left ? '›' : '‹';
+      localStorage.setItem(key, c ? '1' : '0');
+    };
+    handle.onclick = () => apply(!el.classList.contains('collapsed'));
+    apply(localStorage.getItem(key) === '1');
+  }
 }

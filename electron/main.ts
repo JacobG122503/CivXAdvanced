@@ -15,6 +15,8 @@ const DEV_URL = process.env.WORLDSIM_DEV_URL || null;
 
 // Optional: WORLDSIM_DEBUG_PORT=9334 lets Chrome DevTools / automation attach to the window.
 if (process.env.WORLDSIM_DEBUG_PORT) app.commandLine.appendSwitch('remote-debugging-port', process.env.WORLDSIM_DEBUG_PORT);
+// Optional: WORLDSIM_USER_DATA runs against another data folder (saved world, OSM cache), e.g. for testing.
+if (process.env.WORLDSIM_USER_DATA) app.setPath('userData', process.env.WORLDSIM_USER_DATA);
 
 let mainWindow: BrowserWindow | null = null;
 let staticUrl: Promise<string> | null = null;
@@ -132,7 +134,22 @@ async function createWindow() {
   mainWindow = win;
   if (state.maximized) win.maximize();
   win.once('ready-to-show', () => win.show());
-  win.on('close', () => saveWindowState(win));
+  // Save the world before the window goes away (Cmd+Q included); give up after a few seconds.
+  let saved = false;
+  win.on('close', (e) => {
+    saveWindowState(win);
+    if (saved) return;
+    e.preventDefault();
+    const finish = () => {
+      if (saved) return;
+      saved = true;
+      win.close();
+    };
+    setTimeout(finish, 4000);
+    win.webContents
+      .executeJavaScript('window.worldSim && window.worldSim.saveNow()', true)
+      .then(finish, finish);
+  });
   win.on('closed', () => {
     mainWindow = null;
   });

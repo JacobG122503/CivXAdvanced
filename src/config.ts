@@ -31,17 +31,16 @@ export const CONFIG = {
   seed: 20260101,
 
   // ---------- clock ----------
-  /** Calendar of a new world: sim time 0 is this year, Jan 1 00:00. */
+  /** A new world starts at the real local time it is created. This year is only for old saves. */
   startYear: 2026,
   /** Sim seconds per fixed step. */
   stepSeconds: 60,
-  /** Sim seconds per real second for each speed preset. */
-  speeds: [1, 10, 60, 300, 1800, 3600, 21600, 86400, 604800, 2592000, 31536000, 157680000],
-  defaultSpeedIndex: 3,
-  /** Above this speed, movement stops being simulated: agents teleport to their goals. */
-  movementSpeedLimit: 3600,
-  /** Above this speed, dots are drawn at home (the daily cycle would only flicker). */
-  homeOnlySpeed: 604800,
+  /** Sim seconds per real second for each speed button. */
+  speeds: [1, 2, 5, 10, 50, 100],
+  defaultSpeedIndex: 0,
+  /** Year skips run on day steps with everyone at home; this much CPU per frame, ms. */
+  skipBudgetMs: 30,
+  maxSkipYears: 500,
 
   // ---------- movement ----------
   walkSpeed: 1.4,

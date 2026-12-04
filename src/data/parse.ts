@@ -10,6 +10,7 @@ import type {
 import { KIND, ROLE } from '../shared/types';
 import { classifyBuilding, highwayClass, roadProps, rolesFromPoiTags, type Tags } from './tags';
 import { CONFIG } from '../config';
+import type { AddressPoint, ExtraBuilding } from './overture';
 
 export interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: Tags }
 export interface OsmWay { type: 'way'; id: number; nodes: number[]; tags?: Tags }
@@ -155,12 +156,116 @@ function roadRender(r: RoadData) {
   return { start: r.wayNodeStart.slice(), coords, cls: r.wayClass.slice() };
 }
 
+/** Ids of buildings made from address records alone sit below this (Overture footprints above it). */
+export const ADDRESS_ID_BASE = -(2 ** 52 + 2 ** 21);
+
+/**
+ * Official address points -> buildings. A point inside a footprint belongs to it; one outside goes to
+ * the nearest house without an address within 60 m (rural addresses often sit at the driveway), else
+ * to any building within 25 m. Points left over are buildings missing from every footprint source
+ * (often new construction): each cluster within 20 m becomes one building, a unit per address.
+ */
+function attachAddresses(polys: Poly[], addresses: AddressPoint[]) {
+  const count = new Map<number, number>();
+  const label = new Map<number, string>();
+  if (!addresses.length) return { count, label };
+  const grid = new PolyGrid(0.002);
+  const cells = new Map<number, { p: Poly; x: number; y: number; area: number }[]>();
+  const C = 0.0006;
+  const ck = (ix: number, iy: number) => ix * 1000003 + iy;
+  for (const p of polys) {
+    grid.add(p);
+    const [x, y] = centroid(p.coords);
+    const k = ck(Math.floor(x / C), Math.floor(y / C));
+    let arr = cells.get(k);
+    if (!arr) cells.set(k, (arr = []));
+    arr.push({ p, x, y, area: ringArea(p.coords, 0, p.coords.length) });
+  }
+  const nearest = (x: number, y: number, maxM: number, ok: (q: { p: Poly; area: number }) => boolean) => {
+    const kx = 111320 * Math.cos((y * Math.PI) / 180), ky = 110540;
+    const r = Math.ceil(maxM / (C * ky)) + 1;
+    const ix = Math.floor(x / C), iy = Math.floor(y / C);
+    let best: Poly | null = null, bestD = maxM;
+    for (let i = ix - r; i <= ix + r; i++)
+      for (let j = iy - r; j <= iy + r; j++)
+        for (const q of cells.get(ck(i, j)) ?? []) {
+          const d = Math.hypot((q.x - x) * kx, (q.y - y) * ky);
+          if (d < bestD && ok(q)) {
+            bestD = d;
+            best = q.p;
+          }
+        }
+    return best;
+  };
+  const give = (p: Poly, a: AddressPoint) => {
+    count.set(p.id, (count.get(p.id) ?? 0) + 1);
+    if (!label.has(p.id)) label.set(p.id, a[2].replace(/ #.*$/, ''));
+  };
+  const outside: AddressPoint[] = [];
+  for (const a of addresses) {
+    const p = grid.find(a[0], a[1]);
+    if (p) give(p, a);
+    else outside.push(a);
+  }
+  const orphans: AddressPoint[] = [];
+  for (const a of outside) {
+    const p =
+      nearest(a[0], a[1], 60, (q) => !count.has(q.p.id) && q.area >= 40 && q.area < 600 && !/^(garage|garages|shed|barn|roof|carport)$/.test(q.p.tags.building ?? '')) ??
+      nearest(a[0], a[1], 25, () => true);
+    if (p) give(p, a);
+    else orphans.push(a);
+  }
+  // Cluster the rest (20 m), one new building per cluster.
+  const used = new Uint8Array(orphans.length);
+  for (let i = 0; i < orphans.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const group = [orphans[i]];
+    const [x0, y0] = orphans[i];
+    const kx = 111320 * Math.cos((y0 * Math.PI) / 180);
+    for (let j = i + 1; j < orphans.length; j++) {
+      if (used[j]) continue;
+      if (Math.hypot((orphans[j][0] - x0) * kx, (orphans[j][1] - y0) * 110540) <= 20) {
+        used[j] = 1;
+        group.push(orphans[j]);
+      }
+    }
+    let x = 0, y = 0;
+    for (const a of group) {
+      x += a[0];
+      y += a[1];
+    }
+    x /= group.length;
+    y /= group.length;
+    const side = group.length === 1 ? 11 : Math.min(60, Math.sqrt(group.length * 90));
+    const dx = side / 2 / kx, dy = side / 2 / 110540;
+    const coords = [x - dx, y - dy, x + dx, y - dy, x + dx, y + dy, x - dx, y + dy, x - dx, y - dy];
+    let h = 0x811c9dc5;
+    const key = `${group[0][2]}@${group[0][0].toFixed(6)},${group[0][1].toFixed(6)}`;
+    for (let k = 0; k < key.length; k++) h = Math.imul(h ^ key.charCodeAt(k), 0x01000193);
+    const p: Poly = {
+      id: ADDRESS_ID_BASE - (h >>> 0),
+      tags: { building: 'yes', source: 'address', 'overture:residential': 'yes' },
+      coords, minX: x - dx, minY: y - dy, maxX: x + dx, maxY: y + dy,
+    };
+    polys.push(p);
+    for (const a of group) give(p, a);
+  }
+  return { count, label };
+}
+
 export interface ParsedRegion {
   sim: RegionSimPayload;
   render: RegionRenderPayload;
 }
 
-export function parseRegion(elements: OsmElement[], regionId: number, bbox: BBox): ParsedRegion {
+/**
+ * One region: OSM elements, plus footprints from other sources (Overture) for buildings OSM lacks.
+ * An extra footprint is dropped if it overlaps an OSM building (either centroid inside the other).
+ */
+export function parseRegion(
+  elements: OsmElement[], regionId: number, bbox: BBox, extras: ExtraBuilding[] = [], addresses: AddressPoint[] = [],
+): ParsedRegion {
   const coord = nodeIndex(elements);
   const roadsWays: OsmWay[] = [];
   const buildingPolys: Poly[] = [];
@@ -210,6 +315,41 @@ export function parseRegion(elements: OsmElement[], regionId: number, bbox: BBox
       if (p) parkPolys.push(p);
     }
   }
+
+  // Fill in buildings OSM doesn't have.
+  if (extras.length) {
+    const osmGrid = new PolyGrid(0.002);
+    for (const p of buildingPolys) osmGrid.add(p);
+    const extraGrid = new PolyGrid(0.002);
+    const extraPolys: Poly[] = [];
+    for (const e of extras) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (let i = 0; i < e.coords.length; i += 2) {
+        const x = e.coords[i], y = e.coords[i + 1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const p: Poly = { id: e.id, tags: e.tags, coords: e.coords, minX, minY, maxX, maxY };
+      extraPolys.push(p);
+      extraGrid.add(p);
+    }
+    const dup = new Set<number>();
+    for (const p of buildingPolys) {
+      const c = centroid(p.coords);
+      const hit = extraGrid.find(c[0], c[1]);
+      if (hit) dup.add(hit.id);
+    }
+    for (const p of extraPolys) {
+      if (dup.has(p.id)) continue;
+      const c = centroid(p.coords);
+      if (osmGrid.find(c[0], c[1])) continue;
+      buildingPolys.push(p);
+    }
+  }
+
+  const addr = attachAddresses(buildingPolys, addresses);
 
   // POIs -> the building they sit in.
   const bGrid = new PolyGrid(0.002);
@@ -261,10 +401,11 @@ export function parseRegion(elements: OsmElement[], regionId: number, bbox: BBox
       inSchoolGrounds: !!school && school.tags.amenity === 'school',
       poiRoles: poiRoles.get(p.id) ?? 0,
       poiCount: poiCount.get(p.id) ?? 0,
+      addresses: addr.count.get(p.id) ?? 0,
     });
     const t = p.tags;
-    const addr = t['addr:street'] ? `${t['addr:street']} ${t['addr:housenumber'] ?? ''}`.trim() : undefined;
-    push(p, cls, c, area, t.name ?? poiName.get(p.id) ?? addr);
+    const osmAddr = t['addr:street'] ? `${t['addr:housenumber'] ?? ''} ${t['addr:street']}`.trim() : undefined;
+    push(p, cls, c, area, t.name ?? poiName.get(p.id) ?? osmAddr ?? addr.label.get(p.id));
   }
 
   // School grounds mapped without any building: the grounds themselves are the school.

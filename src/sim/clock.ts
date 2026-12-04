@@ -1,22 +1,34 @@
 /**
- * Sim time and calendar. Time is seconds since Jan 1 00:00 of CONFIG.startYear.
- * The calendar uses 365-day years (no leap days) so a sim year is always the same length.
+ * Sim time and calendar. Time is seconds since Jan 1 00:00 of `startYear`.
+ * Dates shown (and weekdays) follow the real calendar, leap days included. Life-cycle bookkeeping
+ * (ages, yearly steps) counts in fixed 365-day years, so a sim year always costs the same.
  */
 export const DAY = 86400;
 export const YEAR_DAYS = 365;
-const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
+/** The real calendar date of a sim instant (read with the getUTC* methods). */
+function calendar(startYear: number, seconds: number): Date {
+  return new Date(Date.UTC(startYear, 0, 1) + Math.floor(seconds) * 1000);
+}
+
 export class Clock {
   /** Sim seconds. */
-  t = 7 * 3600;
-  speed = 300;
+  t = 0;
+  speed = 1;
   paused = false;
   /** Sim seconds not yet consumed by a whole fixed step. */
   acc = 0;
 
   constructor(public startYear: number) {}
+
+  /** A clock reading the given real local time. */
+  static at(d: Date): Clock {
+    const c = new Clock(d.getFullYear());
+    c.t = (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()) - Date.UTC(d.getFullYear(), 0, 1)) / 1000;
+    return c;
+  }
 
   get day() {
     return Math.floor(this.t / DAY);
@@ -24,45 +36,39 @@ export class Clock {
   get minuteOfDay() {
     return Math.floor((this.t % DAY) / 60);
   }
+  /** Calendar year. */
   get year() {
+    return calendar(this.startYear, this.t).getUTCFullYear();
+  }
+  /** Year in 365-day sim years (what the yearly bookkeeping counts in). */
+  get simYear() {
     return this.startYear + Math.floor(this.day / YEAR_DAYS);
   }
-  get dayOfYear() {
-    return this.day % YEAR_DAYS;
-  }
-  /** 0 = Monday. Jan 1 of day 0 is treated as a Thursday, like Jan 1 2026. */
+  /** 0 = Monday. */
   get weekday() {
-    return (this.day + 3) % 7;
+    return (calendar(this.startYear, this.t).getUTCDay() + 6) % 7;
   }
   get weekend() {
     return this.weekday >= 5;
   }
 
-  monthDay(): [number, number] {
-    let d = this.dayOfYear;
-    for (let m = 0; m < 12; m++) {
-      if (d < MONTH_DAYS[m]) return [m, d + 1];
-      d -= MONTH_DAYS[m];
-    }
-    return [11, 31];
+  /** Sim seconds from now to the same date and time `years` calendar years later. */
+  yearsAhead(years: number): number {
+    const d = calendar(this.startYear, this.t);
+    const to = Date.UTC(d.getUTCFullYear() + years, d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds());
+    return (to - d.getTime()) / 1000;
   }
 
+  /** Date and time, including the part of a step not yet run, so seconds tick at 1×. */
   format(): string {
-    const [m, d] = this.monthDay();
-    const mod = this.minuteOfDay;
-    const hh = String(Math.floor(mod / 60)).padStart(2, '0');
-    const mm = String(mod % 60).padStart(2, '0');
-    return `${WEEKDAYS[this.weekday]} ${d} ${MONTHS[m]} ${this.year}, ${hh}:${mm}`;
+    const d = calendar(this.startYear, this.t + this.acc);
+    const p2 = (n: number) => String(n).padStart(2, '0');
+    return `${WEEKDAYS[(d.getUTCDay() + 6) % 7]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}`;
   }
 
   /** Calendar date of an absolute sim day, e.g. "3 Mar 2031". */
   static dateOf(day: number, startYear: number): string {
-    let d = ((day % YEAR_DAYS) + YEAR_DAYS) % YEAR_DAYS;
-    const y = startYear + Math.floor(day / YEAR_DAYS);
-    for (let m = 0; m < 12; m++) {
-      if (d < MONTH_DAYS[m]) return `${d + 1} ${MONTHS[m]} ${y}`;
-      d -= MONTH_DAYS[m];
-    }
-    return `${y}`;
+    const d = calendar(startYear, day * DAY);
+    return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
   }
 }

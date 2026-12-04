@@ -18,7 +18,7 @@ ctx.onmessage = (e: MessageEvent<AnyMsg>) => {
 };
 
 let last = performance.now();
-let lastSnap = 0, lastStats = 0, lastRegions = 0, lastManage = 0;
+let lastSnap = 0, lastStats = 0, lastRegions = 0, lastManage = 0, lastClock = 0;
 
 function loop() {
   const now = performance.now();
@@ -33,6 +33,10 @@ function loop() {
     if (now - lastSnap > 33) {
       lastSnap = now;
       sim.postSnapshot();
+    }
+    if (now - lastClock > 100) {
+      lastClock = now;
+      sim.postClock();
     }
     if (now - lastStats > 500) {
       lastStats = now;

@@ -4,7 +4,7 @@ import { fmt } from '../render/layers';
 import { sparkline } from './inspector';
 
 export function initHud() {
-  const el = document.getElementById('hud')!;
+  const el = document.getElementById('hud-body')!;
   return {
     update(s: StatsMsg, loading: string) {
       const stat = (v: string, k: string, title = '') => `<div class="stat" title="${title}"><b>${v}</b><span>${k}</span></div>`;

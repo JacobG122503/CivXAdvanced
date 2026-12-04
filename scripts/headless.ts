@@ -11,6 +11,7 @@ import { Grid } from '../src/shared/geo';
 import { cohortPop } from '../src/sim/aggregate';
 import { Sim } from '../src/sim/sim';
 import { DAY, YEAR_DAYS } from '../src/sim/clock';
+import { MODE } from '../src/world/roadGraph';
 import type { AnyMsg } from '../src/shared/messages';
 
 const [regionFile, tileFile, yearsArg, seedArg] = process.argv.slice(2);
@@ -56,14 +57,16 @@ console.log(`  capacity: ${r.homeCap} homes, ${r.jobCap} jobs, ${r.schoolCap} se
 
 // Routing: corner to corner across town.
 t = performance.now();
-sim.routeDebug([bbox[0] + 0.008, bbox[1] + 0.008], [bbox[2] - 0.008, bbox[3] - 0.008]);
-const rr = msgs.find((m) => m.type === 'routeResult')!;
-console.log(`route: ok=${rr.ok} drive ${(rr.drive?.dist / 1000).toFixed(2)} km in ${(rr.drive?.time / 60).toFixed(1)} min, walk ${(rr.walk?.dist / 1000).toFixed(2)} km, ${rr.ms?.toFixed(1)} ms`);
+{
+  const a: [number, number] = [bbox[0] + 0.008, bbox[1] + 0.008], b: [number, number] = [bbox[2] - 0.008, bbox[3] - 0.008];
+  const s = g.nearestNode(a[0], a[1], 2000), d = g.nearestNode(b[0], b[1], 2000);
+  const drive = sim.router.route(a, s, d, b, MODE.DRIVE), walk = sim.router.route(a, s, d, b, MODE.WALK);
+  console.log(`route: drive ${((drive?.dist ?? 0) / 1000).toFixed(2)} km in ${((drive?.total ?? 0) / 60).toFixed(1)} min, walk ${((walk?.dist ?? 0) / 1000).toFixed(2)} km, ${(performance.now() - t).toFixed(1)} ms`);
+}
 
 // Seed and run one day with movement.
 sim.seedPeople({ n: Number(seedArg ?? 60), lng: center[0], lat: center[1] });
 console.log(`seeded ${sim.alive.length} people; employed ${sim.alive.filter((p) => p.workId != null).length}, in school ${sim.alive.filter((p) => p.schoolId != null).length}`);
-sim.setSpeed(3);
 const counts = new Map<string, number>();
 let maxCommuting = 0;
 t = performance.now();
@@ -77,8 +80,8 @@ for (let m = 0; m < 24 * 60; m++) {
 console.log(`one day: ${(performance.now() - t).toFixed(0)} ms, peak commuting ${maxCommuting}, routes computed ${sim.router.computed}, cache hits ${sim.router.hits}`);
 console.log('  hourly state samples:', Object.fromEntries(counts));
 
-// Fast mode for decades.
-sim.setSpeed(10);
+// Skip decades (day steps).
+sim.beginSkip(years * YEAR_DAYS * DAY);
 t = performance.now();
 for (let y = 1; y <= years; y++) {
   sim.advance(YEAR_DAYS * DAY);
@@ -109,7 +112,7 @@ console.log(`save: ${(JSON.stringify(saved).length / 1e6).toFixed(2)} MB, reload
 
 // Dehydrate + rehydrate the start region: the count must survive the round trip.
 {
-  sim.setSpeed(3);
+  sim.endSkip();
   const before = sim.alive.filter((p) => p.regionId === rid && p.state !== 'MIGRATING').length;
   r.pinned = false;
   sim.deactivateRegion(r);

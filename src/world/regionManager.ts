@@ -207,8 +207,12 @@ export class RegionManager {
       }
     }
     for (const r of this.map.values()) {
-      if (r.state === 'ACTIVE' && !want.has(r.id) && nowMs - r.lastWanted > CONFIG.demoteGraceSec * 1000) {
-        this.sim.deactivateRegion(r);
+      if (want.has(r.id) || nowMs - r.lastWanted <= CONFIG.demoteGraceSec * 1000) continue;
+      if (r.state === 'ACTIVE') this.sim.deactivateRegion(r);
+      else if (r.loading && !r.detail) {
+        // Nobody needs it any more: drop the request (a download already running is discarded on arrival).
+        r.loading = false;
+        this.sim.post({ type: 'regionDeactivated', id: r.id });
       }
     }
     this.frontier();

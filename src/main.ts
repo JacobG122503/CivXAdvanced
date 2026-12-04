@@ -6,16 +6,17 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import { CONFIG } from './config';
-import { idbGet, idbPut, SAVE_STORE } from './data/cache';
-import { buffersOf, type OsmElement } from './data/parse';
+import { idbDelete, idbGet, idbPut, SAVE_STORE } from './data/cache';
+import { buffersOf } from './data/parse';
 import { createMap, setLabels } from './render/map';
-import { fmt, KIND_COLORS, RenderState, STAGE_COLORS, STATE_COLORS } from './render/layers';
-import type { AnyMsg, RegionsMsg, SnapshotMsg, StatsMsg } from './shared/messages';
-import { KIND_NAMES, type BBox } from './shared/types';
+import { KIND_COLORS, RenderState, STAGE_COLORS, STATE_COLORS } from './render/layers';
+import type { AnyMsg, ClockMsg, RegionsMsg, SnapshotMsg, StatsMsg } from './shared/messages';
+import { KIND_NAMES } from './shared/types';
 import { initControls } from './ui/controls';
 import { initHud } from './ui/hud';
 import { initInspector, type Selection } from './ui/inspector';
-import { initTools } from './ui/spawn';
+import { initDocks, initSpawn } from './ui/spawn';
+import { initLoading } from './ui/loading';
 import { worldOverview } from './ui/worldview';
 
 const { map, overlay } = createMap(document.getElementById('map')!);
@@ -26,32 +27,32 @@ const loader = new Worker(new URL('./data/loaderWorker.ts', import.meta.url), { 
 let dirty = true;
 let selection: Selection = null;
 let followId: number | null = null;
-let lastStats: StatsMsg | null = null;
 let worldStart: [number, number] | null = null;
 let picking = false;
+/** A world exists (created or resumed); it is saved continuously. */
+let live = false;
+/** Bumped whenever the world is cleared, so a save of the old world is never written after it. */
+let gen = 0;
+let saveWaiters: (() => void)[] = [];
 let pendingCamera: { center: [number, number]; zoom: number } | null = null;
 const loading = new Map<string, string>();
 const send = (m: AnyMsg, transfer: Transferable[] = []) => sim.postMessage(m, transfer);
 
 // ---------------------------------------------------------------- UI pieces
 
-const controls = initControls(
-  (i) => send({ type: 'speed', index: i }),
-  (p) => send({ type: 'pause', paused: p }),
-);
+const controls = initControls({
+  speed: (index) => send({ type: 'speed', index }),
+  pause: (paused) => send({ type: 'pause', paused }),
+  skip: (years) => send({ type: 'skip', years }),
+  cancelSkip: () => send({ type: 'cancelSkip' }),
+});
 const hud = initHud();
-const tools = initTools(
-  (t) => {
-    if (t !== 'route') {
-      rs.route = { drive: null, walk: null, a: null, b: null };
-      dirty = true;
-    }
-  },
-  (n) => {
-    const c = map.getCenter();
-    send({ type: 'seed', n, lng: c.lng, lat: c.lat });
-  },
-);
+const spawn = initSpawn();
+const loadScreen = initLoading();
+let holding = false;
+/** Regions dropped while loading: their late progress reports don't count. */
+const dropped = new Set<number>();
+initDocks(['tools', 'inspector', 'hud']);
 const inspector = initInspector({
   selectPerson: (id) => select({ kind: 'person', id }),
   selectRegion: (id) => select({ kind: 'region', id }),
@@ -127,8 +128,9 @@ function loadingText(): string {
   return `Loading ${what}: ${v}${loading.size > 1 ? ` (+${loading.size - 1} queued)` : ''}`;
 }
 function refreshLoading() {
-  document.getElementById('loading')!.textContent = loadingText();
+  document.getElementById('loading')!.textContent = loadScreen.active ? '' : loadingText();
 }
+setInterval(() => loadScreen.render(!picking && holding), 250);
 
 // Layer toggles and legend.
 const kindBox = document.getElementById('kind-toggles')!;
@@ -180,64 +182,11 @@ drawLegend();
 // World buttons.
 document.getElementById('overview')!.onclick = () => worldOverview(map, rs.regionMsg);
 document.getElementById('go-start')!.onclick = () => worldStart && map.flyTo({ center: worldStart, zoom: CONFIG.startZoom, duration: 1500 });
-document.getElementById('save')!.onclick = () => send({ type: 'save', reason: 'save' });
-document.getElementById('export')!.onclick = () => send({ type: 'save', reason: 'export' });
-document.getElementById('import')!.onclick = () => (document.getElementById('file-world') as HTMLInputElement).click();
-document.getElementById('import-osm')!.onclick = () => (document.getElementById('file-osm') as HTMLInputElement).click();
 document.getElementById('new-world')!.onclick = () =>
   modal('Clear world?', '', [
     { label: 'Cancel', run: () => {} },
     { label: 'Clear', primary: true, run: () => startPicker() },
   ]);
-
-(document.getElementById('file-world') as HTMLInputElement).onchange = async (e) => {
-  const input = e.target as HTMLInputElement;
-  const f = input.files?.[0];
-  input.value = '';
-  if (!f) return;
-  try {
-    loadWorld(JSON.parse(await f.text()));
-  } catch (err) {
-    toast(`Invalid file: ${(err as Error).message}`, 'error');
-  }
-};
-(document.getElementById('file-osm') as HTMLInputElement).onchange = async (e) => {
-  const input = e.target as HTMLInputElement;
-  const f = input.files?.[0];
-  input.value = '';
-  if (!f) return;
-  try {
-    const text = await f.text();
-    const elements = text.trimStart().startsWith('{') ? (JSON.parse(text).elements as OsmElement[]) : parseOsmXml(text);
-    let w = 180, s = 90, ea = -180, n = -90;
-    for (const el of elements)
-      if (el.type === 'node') {
-        const nd = el as { lon: number; lat: number };
-        w = Math.min(w, nd.lon);
-        ea = Math.max(ea, nd.lon);
-        s = Math.min(s, nd.lat);
-        n = Math.max(n, nd.lat);
-      }
-    loader.postMessage({ type: 'extract', elements, bounds: [w, s, ea, n] as BBox });
-  } catch (err) {
-    toast(`Invalid extract: ${(err as Error).message}`, 'error');
-  }
-};
-
-function parseOsmXml(text: string): OsmElement[] {
-  const doc = new DOMParser().parseFromString(text, 'application/xml');
-  const out: OsmElement[] = [];
-  const tags = (el: Element) => {
-    const t: Record<string, string> = {};
-    for (const tg of el.getElementsByTagName('tag')) t[tg.getAttribute('k')!] = tg.getAttribute('v')!;
-    return Object.keys(t).length ? t : undefined;
-  };
-  for (const nd of doc.getElementsByTagName('node'))
-    out.push({ type: 'node', id: +nd.getAttribute('id')!, lat: +nd.getAttribute('lat')!, lon: +nd.getAttribute('lon')!, tags: tags(nd) });
-  for (const w of doc.getElementsByTagName('way'))
-    out.push({ type: 'way', id: +w.getAttribute('id')!, nodes: [...w.getElementsByTagName('nd')].map((x) => +x.getAttribute('ref')!), tags: tags(w) });
-  return out;
-}
 
 // Place search (Nominatim).
 const search = document.getElementById('search') as HTMLInputElement;
@@ -275,7 +224,13 @@ let pickName = '';
 /** Clear the world and ask where the next one begins. */
 function startPicker() {
   picking = true;
+  holding = false;
+  loadScreen.clear();
+  live = false;
+  gen++;
   worldStart = null;
+  idbDelete(SAVE_STORE, 'world');
+  idbDelete(SAVE_STORE, 'world-meta');
   send({ type: 'clear' });
   rs.clearAll();
   rs.pick = null;
@@ -285,7 +240,7 @@ function startPicker() {
   pickChoice.classList.add('hidden');
   pickResults.innerHTML = '';
   pickSearch.value = '';
-  tools.set('inspect');
+  spawn.set(false);
   map.flyTo({ center: [10, 25], zoom: 1.6, duration: 1200 });
   setTimeout(() => pickSearch.focus(), 50);
   dirty = true;
@@ -350,6 +305,7 @@ document.getElementById('pick-go')!.onclick = () => {
 
 function newWorld(center: [number, number]) {
   worldStart = center;
+  live = true;
   rs.clearAll();
   select(null);
   send({ type: 'newWorld', center });
@@ -363,9 +319,19 @@ function loadWorld(data: Record<string, unknown> & { ui?: { camera?: { center: [
   pendingCamera = data.ui?.camera ?? null;
   worldStart = data.ui?.start ?? data.ui?.camera?.center ?? null;
   picking = false;
+  live = true;
   document.body.classList.remove('picking');
   picker.classList.add('hidden');
   send({ type: 'load', data });
+}
+
+/** Save the world now; resolves once it is on disk. */
+function saveNow(): Promise<void> {
+  if (!live) return Promise.resolve();
+  return new Promise((resolve) => {
+    saveWaiters.push(resolve);
+    send({ type: 'save', gen });
+  });
 }
 
 function saveBlob(data: Record<string, unknown>) {
@@ -392,16 +358,20 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       dirty = true;
       break;
     }
+    case 'clock':
+      controls.update(m as ClockMsg);
+      holding = (m as ClockMsg).holding;
+      break;
     case 'stats':
-      lastStats = m as StatsMsg;
-      controls.update(lastStats);
-      hud.update(lastStats, loadingText());
+      hud.update(m as StatsMsg, loadingText());
       break;
     case 'regions':
       rs.regionMsg = m as RegionsMsg;
       dirty = true;
       break;
     case 'needRegion':
+      dropped.delete(m.id);
+      loadScreen.queued(m.id);
       loading.set(`region:${m.id}`, 'queued');
       refreshLoading();
       loader.postMessage({ type: 'load', kind: 'region', id: m.id, bbox: m.bbox });
@@ -416,6 +386,9 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
     case 'regionDeactivated':
       rs.removeRegion(m.id);
       loader.postMessage({ type: 'cancel', kind: 'region', id: m.id });
+      if (loading.get(`region:${m.id}`) === 'queued') loading.delete(`region:${m.id}`);
+      loadScreen.finish(m.id);
+      dropped.add(m.id);
       dirty = true;
       break;
     case 'personInfo':
@@ -433,44 +406,22 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
     case 'buildingInfo':
       if (selection && selection.id === m.id && selection.kind === (m.type === 'regionInfo' ? 'region' : 'building')) inspector.show(m as never);
       break;
-    case 'routeResult':
-      if (!m.ok) toast(m.reason, 'warn');
-      else {
-        rs.route.drive = m.drive?.pts ?? null;
-        rs.route.walk = m.walk?.pts ?? null;
-        const d = m.drive, w = m.walk;
-        toast(
-          `${d ? `Drive ${(d.dist / 1000).toFixed(2)} km, ${Math.round(d.time / 60)} min` : 'No drive route'} · ${w ? `walk ${(w.dist / 1000).toFixed(2)} km, ${Math.round(w.time / 60)} min` : 'no walk route'} · A* ${m.ms.toFixed(1)} ms`,
-        );
-        dirty = true;
-      }
-      break;
-    case 'spawned':
-      if (m.ids?.length && tools.tool === 'spawn') select({ kind: 'person', id: m.ids[0] });
-      break;
     case 'toast':
       toast(m.text, m.kind);
       break;
     case 'saveData': {
-      const blob = saveBlob(m.data);
-      if (m.reason === 'export') {
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(new Blob([JSON.stringify(blob)], { type: 'application/json' }));
-        a.download = `world-sim-${lastStats?.year ?? 'save'}.json`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      } else {
-        const text = JSON.stringify(blob);
-        idbPut(SAVE_STORE, 'world', text).then(() => {
-          idbPut(SAVE_STORE, 'world-meta', { year: lastStats?.year, pop: lastStats?.worldPop, savedAt: blob.savedAt });
-          if (m.reason === 'save') toast('Saved');
-        });
-      }
+      const waiters = saveWaiters;
+      saveWaiters = [];
+      const done = () => waiters.forEach((w) => w());
+      if (m.gen !== gen || !live) done();
+      else idbPut(SAVE_STORE, 'world', saveBlob(m.data)).then(done);
       break;
     }
     case 'loaded':
-      if (!m.ok) toast(`Load failed: ${m.reason}`, 'error');
-      else {
+      if (!m.ok) {
+        toast(`Load failed: ${m.reason}`, 'error');
+        startPicker();
+      } else {
         if (pendingCamera) map.jumpTo(pendingCamera);
         pendingCamera = null;
         sendView();
@@ -487,11 +438,15 @@ loader.onmessage = (e: MessageEvent<AnyMsg>) => {
   switch (m.type) {
     case 'status':
       if (m.text === 'done') loading.delete(key);
-      else loading.set(key, m.text);
+      else {
+        loading.set(key, m.text);
+        if (m.kind === 'region' && !dropped.has(m.id)) loadScreen.status(m.id, m.stage, m.text, m.done, m.total);
+      }
       refreshLoading();
       break;
     case 'loaded':
       loading.delete(key);
+      if (m.kind === 'region') loadScreen.finish(m.id);
       refreshLoading();
       if (m.kind === 'region') {
         rs.addRegion(m.render);
@@ -504,12 +459,10 @@ loader.onmessage = (e: MessageEvent<AnyMsg>) => {
       break;
     case 'failed':
       loading.delete(key);
+      if (m.kind === 'region') loadScreen.finish(m.id);
       refreshLoading();
       send({ type: m.kind === 'region' ? 'regionFailed' : 'tileFailed', id: m.id, reason: m.reason });
       if (m.kind === 'tile') toast(`Inter-city tile failed: ${m.reason}`, 'warn');
-      break;
-    case 'extractReady':
-      toast(`Extract loaded: ${fmt(m.count)} elements`);
       break;
   }
 };
@@ -550,20 +503,8 @@ map.on('click', (e) => {
     const g = rs.regions.get(+layerId.slice(4));
     if (g && rs.toggles.kinds[g.p.bKind[info.index]]) buildingId = g.p.bIds[info.index];
   }
-  const tool = tools.tool;
-  if (tool === 'spawn') {
-    send({ type: 'spawn', lng: ll[0], lat: ll[1], buildingId, ...tools.spawnOptions() });
-    return;
-  }
-  if (tool === 'route') {
-    const r = rs.route;
-    if (!r.a || r.b) {
-      rs.route = { drive: null, walk: null, a: ll, b: null };
-    } else {
-      r.b = ll;
-      send({ type: 'route', a: r.a, b: ll });
-    }
-    dirty = true;
+  if (spawn.on) {
+    send({ type: 'spawn', lng: ll[0], lat: ll[1], buildingId, ...spawn.options() });
     return;
   }
   if (layerId === 'agents' && info && rs.snapshot) select({ kind: 'person', id: rs.snapshot.ids[info.index] });
@@ -583,10 +524,8 @@ setInterval(() => {
   else send({ type: 'inspectBuilding', id: selection.id });
 }, 1000);
 
-// Autosave every two minutes.
-setInterval(() => {
-  if (!picking && lastStats && lastStats.worldPop > 0) send({ type: 'save', reason: 'auto' });
-}, 120000);
+// The world is saved continuously, and once more when the window closes (electron/main.ts).
+setInterval(() => void saveNow(), 15000);
 
 function frame() {
   if (dirty) {
@@ -599,28 +538,24 @@ requestAnimationFrame(frame);
 
 // ---------------------------------------------------------------- start
 
+// If the map never finishes loading (seen once after a dev-server dependency rebuild), reload once.
+const loadWatchdog = setTimeout(() => {
+  if (sessionStorage.getItem('ws.reloaded')) return;
+  sessionStorage.setItem('ws.reloaded', '1');
+  location.reload();
+}, 20000);
+
 map.once('load', async () => {
-  const fresh = new URLSearchParams(location.search).has('new');
-  const meta = fresh ? undefined : await idbGet<{ year: number; pop: number; savedAt: string }>(SAVE_STORE, 'world-meta');
-  if (meta) {
-    modal(
-      'Saved world',
-      `Year ${meta.year} · ${fmt(meta.pop ?? 0)} people · ${new Date(meta.savedAt).toLocaleString()}`,
-      [
-        { label: 'New world', run: () => startPicker() },
-        {
-          label: 'Resume',
-          primary: true,
-          run: async () => {
-            const text = await idbGet<string>(SAVE_STORE, 'world');
-            if (text) loadWorld(JSON.parse(text));
-            else startPicker();
-          },
-        },
-      ],
-    );
-  } else startPicker();
+  clearTimeout(loadWatchdog);
+  sessionStorage.removeItem('ws.reloaded');
+  const saved = await idbGet<string | Record<string, unknown>>(SAVE_STORE, 'world');
+  if (!saved) return startPicker();
+  try {
+    loadWorld(typeof saved === 'string' ? JSON.parse(saved) : (saved as never));
+  } catch {
+    startPicker();
+  }
 });
 
-// Handle for debugging from the browser console.
-(window as unknown as { worldSim: unknown }).worldSim = { map, rs, send };
+// Debug handle; the window's close handler calls saveNow().
+(window as unknown as { worldSim: unknown }).worldSim = { map, rs, send, saveNow, loading };

@@ -72,6 +72,8 @@ export interface BuildingContext {
   /** OR of the roles of POI nodes inside the footprint. */
   poiRoles: number;
   poiCount: number;
+  /** Official address points belonging to this building (0 if unknown). */
+  addresses?: number;
 }
 
 export interface Classified {
@@ -92,11 +94,16 @@ export function classifyBuilding(t: Tags, areaM2: number, ctx: BuildingContext):
   roles |= ctx.poiRoles;
 
   const generic = b === 'yes' || b === 'true' || b === '1';
+  // Footprints traced from imagery (Overture) include garages and sheds, so they need a bit more area.
+  const traced = t.source === 'overture';
+  const addresses = ctx.addresses ?? 0;
+  // An address register entry means somebody lives (or works) there; small addressed buildings are homes.
+  const residential = ctx.landuse === 'residential' || t['overture:residential'] === 'yes' || (addresses > 0 && areaM2 < 600);
   if (roles === 0 && generic) {
     if (ctx.inSchoolGrounds) roles = ROLE.SCHOOL | ROLE.WORK;
     else if (ctx.landuse === 'commercial' || ctx.landuse === 'retail' || ctx.landuse === 'industrial') roles = ROLE.WORK;
-    else if (ctx.landuse === 'residential') roles = areaM2 >= 30 ? ROLE.HOME : 0;
-    else if (areaM2 >= 40 && areaM2 < 600) roles = ROLE.HOME;
+    else if (residential) roles = areaM2 >= (traced ? 45 : 30) ? ROLE.HOME : 0;
+    else if (areaM2 >= (traced ? 60 : 40) && areaM2 < 600) roles = ROLE.HOME;
     else if (areaM2 >= 600) roles = ROLE.WORK;
   }
   if (IGNORE_BUILDINGS.has(b) && ctx.poiRoles === 0 && !rolesFromPoiTags(t)) roles = 0;
@@ -111,6 +118,10 @@ export function classifyBuilding(t: Tags, areaM2: number, ctx: BuildingContext):
     else if (generic && areaM2 < 250) homeCap = 1;
     else homeCap = Math.max(1, Math.round(floor / (b === 'dormitory' ? 30 : 95)));
     if (roles & ROLE.WORK) homeCap = Math.max(1, Math.round(homeCap * 0.7));
+    // Each address (unit) on record is a household: for an untagged building that's the count; for a
+    // tagged block of flats it's at least that.
+    if (addresses > 0 && generic && !(roles & ROLE.WORK)) homeCap = addresses;
+    else if (addresses > 1) homeCap = Math.max(homeCap, addresses);
   }
   if (roles & ROLE.WORK) {
     const fromArea = Math.round(floor / 35);

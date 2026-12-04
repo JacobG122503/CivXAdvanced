@@ -32,7 +32,7 @@ export function createMap(container: HTMLElement): { map: MLMap; overlay: Mapbox
           type: 'geojson',
           data: { type: 'FeatureCollection', features: [] },
           attribution:
-            'Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> (ODbL)',
+            'Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> (ODbL) | Buildings and addresses: <a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noreferrer">Overture Maps Foundation</a>, Microsoft, Google, Esri, US DOT NAD, OpenAddresses',
         },
       },
       layers: [
