@@ -83,6 +83,18 @@ export interface ChronEntry {
 
 const SAVE_FORMAT = 'world-sim';
 const STAGE_IDX: Record<string, number> = { INFANT: 0, CHILD: 1, STUDENT: 2, ADULT: 3, RETIRED: 4 };
+
+interface GroupFilter {
+  /** Needs the registry (includes the dead). */
+  registry: boolean;
+  /** true: living only; false: dead only; null: both. */
+  alive: boolean | null;
+  set: Set<number> | null;
+  name: string;
+  ci: number;
+  first: Region | undefined;
+  pred: ((id: number, p: Person | undefined) => boolean) | null;
+}
 /** World population milestones after `after`: 1,000, 2,500, 5,000, 10,000, 25,000, ... */
 const nextPopMilestone = (after: number) => {
   let m = 1000;
@@ -1192,7 +1204,20 @@ export class Sim {
       if (age >= 95) this.chron([p.id, ` dies aged ${age}, the oldest anyone has ever lived`], this.isFav(p.id), true);
     }
     if (this.isFav(p.id)) this.chron([p.id, ` died aged ${age} in ${this.where(p.regionId)}`], true);
-    if (p.partnerId != null && this.isFav(p.partnerId)) this.chron([p.partnerId, ' lost their partner ', p.id], true);
+    if (p.partnerId != null && this.isFav(p.partnerId)) {
+      const spouse = this.reg.has(p.id, FLAG.MARRIED) ? (p.sex === 'F' ? 'wife' : 'husband') : 'partner';
+      this.chron([p.partnerId, ` lost their ${spouse} `, p.id], true);
+    }
+  }
+
+  onMarried(wife: Person, husband: Person) {
+    if (this.first('wedding')) this.chron([wife.id, ' and ', husband.id, ' marry: the first wedding'], false, true);
+    if (this.isFav(wife.id) || this.isFav(husband.id)) this.chron([wife.id, ' married ', husband.id], true);
+  }
+
+  onSplit(a: Person, b: Person, married: boolean) {
+    if (married && this.first('divorce')) this.chron([a.id, ' and ', b.id, ' divorce: the first divorce'], false, true);
+    if (this.isFav(a.id) || this.isFav(b.id)) this.chron([a.id, married ? ' and ' : ' split up with ', b.id, married ? ' divorced' : ''], true);
   }
 
   onPaired(a: Person, b: Person) {
@@ -1548,6 +1573,25 @@ export class Sim {
     };
   }
 
+  /** Whether a married b (and they never divorced). */
+  marriedTo(a: number, b: number): boolean {
+    const reg = this.reg;
+    let wed = false;
+    for (const e of reg.events(a)) {
+      if (e.arg !== b) continue;
+      if (e.kind === EV.MARRIED) wed = true;
+      else if (e.kind === EV.DIVORCED) wed = false;
+    }
+    return wed;
+  }
+
+  /** The family name someone had right after the name change on `day`. */
+  private nameAfter(id: number, day: number): string {
+    const reg = this.reg;
+    for (const e of reg.events(id)) if (e.kind === EV.NAME && e.day > day) return reg.strings[e.arg];
+    return reg.lastName(id);
+  }
+
   private dateOf(day: number) {
     return Clock.dateOf(day, this.clock.startYear);
   }
@@ -1658,6 +1702,19 @@ export class Sim {
       else if (e.kind === EV.PAIRED) {
         text = 'Got together with';
         refs = [this.ref(e.arg)];
+      } else if (e.kind === EV.MARRIED) {
+        text = 'Married';
+        refs = [this.ref(e.arg)];
+      } else if (e.kind === EV.DIVORCED) {
+        text = 'Divorced';
+        refs = [this.ref(e.arg)];
+      } else if (e.kind === EV.BROKE_UP) {
+        text = 'Split up with';
+        refs = [this.ref(e.arg)];
+      } else if (e.kind === EV.NAME) {
+        const next = this.nameAfter(id, e.day);
+        text = `Took the name ${next}`;
+        if (next === reg.birthName(id)) text = `Went back to the name ${next}`;
       } else if (e.kind === EV.JOB) text = `Started ${reg.strings[e.arg].startsWith('work in') ? reg.strings[e.arg] : `work at ${reg.strings[e.arg]}`}`;
       else continue;
       out.push({ d: e.day, date: this.dateOf(e.day), text, refs });
@@ -1668,8 +1725,9 @@ export class Sim {
     // Partners who died before them.
     const end = reg.death[id];
     for (const e of reg.events(id))
-      if (e.kind === EV.PAIRED && reg.known(e.arg) && reg.death[e.arg] !== ALIVE && reg.death[e.arg] < end) {
-        out.push({ d: reg.death[e.arg], date: this.dateOf(reg.death[e.arg]), text: 'Lost their partner', refs: [this.ref(e.arg)] });
+      if (e.kind === EV.PAIRED && reg.known(e.arg) && reg.death[e.arg] !== ALIVE && reg.death[e.arg] < end && !reg.splitBy(id, e.arg, reg.death[e.arg])) {
+        const spouse = this.marriedTo(id, e.arg) ? (reg.sex(e.arg) === 'F' ? 'wife' : 'husband') : 'partner';
+        out.push({ d: reg.death[e.arg], date: this.dateOf(reg.death[e.arg]), text: `Lost their ${spouse}`, refs: [this.ref(e.arg)] });
       }
     if (end !== ALIVE) {
       const age = Math.floor((end - born) / YEAR_DAYS);
@@ -1707,7 +1765,15 @@ export class Sim {
     const partnerNow = p ? p.partnerId : null;
     const latest = reg.partner[id];
     let partnerSince: string | undefined;
-    if (latest) for (const e of reg.events(id)) if (e.kind === EV.PAIRED && e.arg === latest) partnerSince = this.dateOf(e.day);
+    let marriedSince: string | undefined;
+    const exes = new Set<number>();
+    for (const e of reg.events(id)) {
+      if (e.kind === EV.PAIRED && e.arg === latest) partnerSince = this.dateOf(e.day);
+      else if (e.kind === EV.MARRIED && e.arg === partnerNow) marriedSince = this.dateOf(e.day);
+      else if (e.kind === EV.DIVORCED || e.kind === EV.BROKE_UP) exes.add(e.arg);
+    }
+    if (partnerNow != null) exes.delete(partnerNow);
+    const birthName = reg.birthName(id);
     const born = reg.birth[id];
     const end = alive ? today : reg.death[id];
     const towns = new Set<number>([reg.bornIn[id]]);
@@ -1739,7 +1805,11 @@ export class Sim {
       household: [],
       partner: partnerNow != null ? this.ref(partnerNow) : null,
       partnerSince: partnerNow != null && partnerNow === latest ? partnerSince : undefined,
-      latePartner: latest && latest !== partnerNow && !reg.isAlive(latest) ? this.ref(latest) : null,
+      married: partnerNow != null && reg.has(id, FLAG.MARRIED),
+      marriedSince,
+      latePartner: latest && latest !== partnerNow && !reg.isAlive(latest) && !reg.splitBy(id, latest, reg.death[latest]) ? this.ref(latest) : null,
+      exes: [...exes].map((x) => this.ref(x)),
+      birthName: birthName !== reg.lastName(id) ? birthName : undefined,
       parents: reg.parents(id).map((x) => this.ref(x)),
       children: kids.map((x) => this.ref(x)),
       siblings: [...siblings].map((x) => this.ref(x)),
@@ -1930,9 +2000,12 @@ export class Sim {
     const surnames = new Map<string, number>();
     const pyramid = new Array(BINS * 2).fill(0);
     const gens = new Map<number, number>();
-    let oldest: Person | null = null, couples = 0, singles = 0;
+    let oldest: Person | null = null, couples = 0, singles = 0, married = 0, divorced = 0, alone = 0;
     let students = 0, retired = 0, unemployed = 0, homeless = 0;
     for (const p of this.alive) {
+      if (reg.has(p.id, FLAG.MARRIED)) married++;
+      if (reg.has(p.id, FLAG.DIVORCED)) divorced++;
+      if ((p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') && p.householdId != null && this.households.get(p.householdId)?.members.size === 1) alone++;
       const age = Math.floor((today - p.birthDay) / YEAR_DAYS);
       pyramid[(p.sex === 'M' ? 0 : BINS) + Math.min(BINS - 1, Math.floor(age / 5))]++;
       if (!oldest || p.birthDay < oldest.birthDay) oldest = p;
@@ -2034,6 +2107,10 @@ export class Sim {
       households,
       avgHousehold: households ? hhPeople / households : 0,
       couples: Math.round(couples / 2),
+      married,
+      divorced,
+      alone,
+      favorites: this.favs.size,
       singles,
       avgAge: c.n ? c.ageSum / c.n : 0,
       lifeExp: dn ? deathSum / dn : 0,
@@ -2144,10 +2221,23 @@ export class Sim {
   }
 
   /** The whole picture of a town or a country, with its people (filtered by `q`, up to `limit`). */
-  placeStats(kind: 'town' | 'country', id: number, q = '', limit = 300, sort = 'age'): PlaceStatsMsg | null {
+  placeStats(kind: 'town' | 'country' | 'group', id: number, q = '', limit = 300, sort = 'age', group = ''): PlaceStatsMsg | null {
     if (performance.now() - this.cen.at > 400) this.census(false);
-    const { set, name, ci, first } = this.placeRegions(kind, id);
-    if (!first) return null;
+    let set: Set<number> | null, name: string, ci: number, first: Region | undefined;
+    let pred: GroupFilter['pred'] = null;
+    if (kind === 'group') {
+      const g = this.groupFilter(group);
+      if (g.registry) return this.registryGroup(group, g, q, limit, sort);
+      set = g.set;
+      name = g.name;
+      ci = g.ci;
+      first = g.first;
+      pred = g.pred;
+    } else {
+      ({ set, name, ci, first } = this.placeRegions(kind, id));
+      if (!first) return null;
+    }
+    const inGroup = new Map<number, number>();
     const reg = this.reg;
     const today = this.clock.day;
     const pyramid = new Array(BINS * 2).fill(0);
@@ -2162,8 +2252,9 @@ export class Sim {
     let homeless = 0, spawned = 0, bornHere = 0;
     let oldest: Person | null = null, mostKids: Person | null = null, mostDesc: Person | null = null;
     for (const p of this.alive) {
-      if (!set.has(p.regionId) || p.state === 'MIGRATING') continue;
+      if ((set && !set.has(p.regionId)) || p.state === 'MIGRATING' || (pred && !pred(p.id, p))) continue;
       living++;
+      if (kind === 'group') inGroup.set(p.regionId, (inGroup.get(p.regionId) ?? 0) + 1);
       const age = Math.floor((today - p.birthDay) / YEAR_DAYS);
       ageSum += age;
       pyramid[(p.sex === 'M' ? 0 : BINS) + Math.min(BINS - 1, Math.floor(age / 5))]++;
@@ -2182,7 +2273,7 @@ export class Sim {
       }
       if (!p.housed) homeless++;
       if (reg.has(p.id, FLAG.SPAWNED)) spawned++;
-      if (set.has(reg.bornIn[p.id])) bornHere++;
+      if (set?.has(reg.bornIn[p.id])) bornHere++;
       if (this.favs.has(p.id)) favorites.push(this.ref(p.id));
       if (!oldest || p.birthDay < oldest.birthDay) oldest = p;
       if (!mostKids || reg.nKids[p.id] > reg.nKids[mostKids.id]) mostKids = p;
@@ -2252,7 +2343,8 @@ export class Sim {
     const year = { births: 0, deaths: 0, inMig: 0, outMig: 0 }, lastYear = { births: 0, deaths: 0, inMig: 0, outMig: 0 };
     const homes = { cap: 0, used: 0 }, jobs = { cap: 0, used: 0 };
     let histLen = 0;
-    for (const rid of set) {
+    const scope = kind === 'group' ? [] : set!;
+    for (const rid of scope) {
       const r = this.regions.get(rid)!;
       for (const k of ['births', 'deaths', 'inMig', 'outMig'] as const) {
         year[k] += r.stats[k];
@@ -2265,19 +2357,19 @@ export class Sim {
       histLen = Math.max(histLen, r.popHistory.length);
     }
     const sum = new Float64Array(histLen);
-    for (const rid of set) {
+    for (const rid of scope) {
       const h = this.regions.get(rid)!.popHistory;
       const off = histLen - h.length;
       for (let i = 0; i < h.length; i++) sum[off + i] += h[i];
     }
     const y0 = this.clock.simYear - histLen;
     const history = [...sum].map((pop, i) => ({ year: y0 + i, pop }));
-    history.push({ year: this.clock.simYear, pop: living });
+    if (kind !== 'group') history.push({ year: this.clock.simYear, pop: living });
     // Moves in and out, by town (this year and last).
     const cameFrom = new Map<string, { name: string; count: number; id: number }>();
     const leftFor = new Map<string, { name: string; count: number; id: number }>();
-    for (const f of this.flows.values()) {
-      const a = set.has(f.from), b = set.has(f.to);
+    for (const f of kind === 'group' ? [] : this.flows.values()) {
+      const a = set!.has(f.from), b = set!.has(f.to);
       if (a === b) continue;
       const other = this.regions.get(a ? f.to : f.from);
       if (!other) continue;
@@ -2290,9 +2382,18 @@ export class Sim {
     const top = (m: Map<string, { name: string; count: number; id: number }>) => [...m.values()].filter((x) => x.count > 0).sort((a, b) => b.count - a.count).slice(0, 15);
     // A country's towns.
     const towns: PlaceStatsMsg['towns'] = [];
-    if (kind === 'country') {
+    let countries: PlaceStatsMsg['countries'];
+    if (kind === 'group') {
+      const g = this.byTown(inGroup);
+      towns.push(...g.towns);
+      countries = g.countries;
+      if (towns.length) {
+        const r = this.regions.get(towns[0].id);
+        if (r) first = r;
+      }
+    } else if (kind === 'country') {
       const tm = new Map<string, { name: string; count: number; id: number }>();
-      for (const rid of set) {
+      for (const rid of set!) {
         const r = this.regions.get(rid)!;
         if (r.residents <= 0) continue;
         const nm = this.label(r);
@@ -2309,16 +2410,24 @@ export class Sim {
     if (people.length && sort === 'newest' && !Number.isNaN(reg.lastEvent(people[0].id, EV.MOVED))) records.push({ label: 'Newest arrival', ref: people[0], value: people[0].years ? `${people[0].years} years ago` : 'this year' });
     if (fams.length && fams[0].size > 1) records.push({ label: 'Biggest household', ref: fams[0].lead, value: `${fams[0].size} people` });
     const topN = <T,>(m: Map<T, number>, n: number) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n);
+    if (kind === 'group')
+      for (const x of people) {
+        const p = this.persons.get(x.id);
+        const r = p ? this.regions.get(p.regionId) : undefined;
+        if (r) x.role = `${this.label(r)} · ${x.role}`;
+      }
     return {
       type: 'placeStats',
       kind,
       id,
+      group: kind === 'group' ? group : undefined,
+      mode: 'living',
       name,
       country: kind === 'town' ? this.gaz?.countryName(ci) ?? '' : '',
       countryId: ci,
       date: this.clock.format(),
-      regions: set.size,
-      pos: [first.placeLng, first.placeLat],
+      regions: set?.size ?? 0,
+      pos: first ? [first.placeLng, first.placeLat] : null,
       living,
       households: hhs.size,
       avgHousehold: hhs.size ? hhPeople / hhs.size : 0,
@@ -2348,6 +2457,252 @@ export class Sim {
       cameFrom: top(cameFrom),
       leftFor: top(leftFor),
       towns,
+      countries,
+      records,
+      favorites,
+    };
+  }
+
+  /** People per region → per town (name + country) and per country, biggest first. */
+  private byTown(perRegion: Map<number, number>) {
+    const tm = new Map<string, { name: string; country: string; count: number; id: number; best: number }>();
+    const cm = new Map<number, { name: string; count: number; id: number }>();
+    for (const [rid, n] of perRegion) {
+      const r = this.regions.get(rid);
+      if (!r) continue;
+      const nm = this.label(r), c = this.countryOf(r);
+      const key = `${nm}\u0000${c}`;
+      const t = tm.get(key);
+      if (!t) tm.set(key, { name: nm, country: this.gaz?.countryName(c) ?? '', count: n, id: rid, best: n });
+      else {
+        t.count += n;
+        if (n > t.best) {
+          t.best = n;
+          t.id = rid;
+        }
+      }
+      if (c >= 0) {
+        const e = cm.get(c);
+        if (e) e.count += n;
+        else cm.set(c, { name: this.gaz?.countryName(c) ?? '', count: n, id: c });
+      }
+    }
+    return {
+      towns: [...tm.values()].sort((a, b) => b.count - a.count).map(({ name, country, count, id }) => ({ name, country, count, id })),
+      countries: [...cm.values()].sort((a, b) => b.count - a.count),
+    };
+  }
+
+  /**
+   * A group of people from a filter like "gen:3|town:812|age:6:F": who's in it, its name, and
+   * whether it needs everyone who ever lived (the dead) rather than only the living.
+   */
+  private groupFilter(group: string): GroupFilter {
+    const reg = this.reg;
+    const preds: ((id: number, p: Person | undefined) => boolean)[] = [];
+    const words: string[] = [];
+    let registry = false, alive: boolean | null = true;
+    let set: Set<number> | null = null, where = '', ci = -1, first: Region | undefined;
+    const today = this.clock.day;
+    const STAGES = ['Babies', 'Children', 'Students', 'Adults', 'Retired'];
+    const sid = (x: string) => reg.strId(x);
+    for (const part of group.split('|').filter(Boolean)) {
+      const [k, a = '', b = ''] = part.split(':');
+      switch (k) {
+        case 'town':
+        case 'country': {
+          const pr = this.placeRegions(k, +a);
+          set = pr.set;
+          ci = pr.ci;
+          first = pr.first;
+          where = pr.name;
+          break;
+        }
+        case 'all': words.push('Everyone'); break;
+        case 'dead': registry = true; alive = false; words.push('Died'); preds.push((id) => reg.death[id] !== ALIVE); break;
+        case 'ever': registry = true; alive = null; words.push('Everyone who ever lived'); break;
+        case 'born': registry = true; alive = null; words.push('Born in this world'); preds.push((id) => !reg.has(id, FLAG.SPAWNED)); break;
+        case 'gen': words.push(+a === 1 ? 'Founders' : `Generation ${a}`); preds.push((id) => reg.gen[id] === +a); break;
+        case 'stage': words.push(STAGES[+a] ?? ''); preds.push((_, p) => !!p && STAGE_IDX[p.lifeStage] === +a); break;
+        case 'age': {
+          const lo = +a * 5;
+          const kid = lo < 15;
+          words.push(`${b === 'F' ? (kid ? 'Girls' : 'Women') : kid ? 'Boys' : 'Men'} ${+a >= BINS - 1 ? `${lo}+` : `${lo}–${lo + 4}`}`);
+          preds.push((id) => {
+            const end = reg.death[id] === ALIVE ? today : reg.death[id];
+            return reg.sex(id) === b && Math.min(BINS - 1, Math.floor((end - reg.birth[id]) / YEAR_DAYS / 5)) === +a;
+          });
+          break;
+        }
+        case 'sex': words.push(a === 'F' ? 'Women and girls' : 'Men and boys'); preds.push((id) => reg.sex(id) === a); break;
+        case 'couples': words.push('In a couple'); preds.push((_, p) => p?.partnerId != null); break;
+        case 'married': words.push('Married'); preds.push((id, p) => !!p && reg.has(id, FLAG.MARRIED)); break;
+        case 'divorced': words.push('Ever divorced'); preds.push((id) => reg.has(id, FLAG.DIVORCED)); break;
+        case 'singles': words.push('Single adults'); preds.push((_, p) => !!p && p.partnerId == null && p.lifeStage === 'ADULT'); break;
+        case 'working': words.push('Working'); preds.push((_, p) => !!p && p.lifeStage === 'ADULT' && (p.workId != null || p.workPending)); break;
+        case 'unemployed': words.push('Looking for work'); preds.push((_, p) => !!p && p.lifeStage === 'ADULT' && p.workId == null && !p.workPending); break;
+        case 'school': words.push('In school'); preds.push((_, p) => !!p && (p.lifeStage === 'CHILD' || p.lifeStage === 'STUDENT')); break;
+        case 'retired': words.push('Retired'); preds.push((_, p) => p?.lifeStage === 'RETIRED'); break;
+        case 'homeless': words.push('Without a home'); preds.push((_, p) => !!p && !p.housed); break;
+        case 'alone':
+          words.push('Living alone');
+          preds.push((_, p) => !!p && p.householdId != null && this.households.get(p.householdId)?.members.size === 1 && (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED'));
+          break;
+        case 'spawned': words.push('Spawned by you'); preds.push((id) => reg.has(id, FLAG.SPAWNED)); break;
+        case 'favs': words.push('Favorites'); preds.push((id) => reg.has(id, FLAG.FAVORITE)); break;
+        case 'surname': {
+          const x = decodeURIComponent(a), n = sid(x);
+          words.push(`The ${x} family`);
+          preds.push((id) => reg.last[id] === n);
+          break;
+        }
+        case 'first': {
+          const x = decodeURIComponent(a), n = sid(x);
+          words.push(`Named ${x}`);
+          preds.push((id) => reg.first[id] === n);
+          break;
+        }
+      }
+    }
+    const name = (words.join(' · ') || 'Everyone') + (where ? ` in ${where}` : '');
+    const pred = preds.length ? (id: number, p: Person | undefined) => preds.every((f) => f(id, p)) : null;
+    return { registry, alive, set, name, ci, first, pred };
+  }
+
+  /** A group that reaches into the past (the dead, everyone ever): read from the registry. */
+  private registryGroup(group: string, g: GroupFilter, q: string, limit: number, sort: string): PlaceStatsMsg {
+    const reg = this.reg;
+    const today = this.clock.day;
+    const toks = q.toLowerCase().split(/\s+/).filter(Boolean);
+    if (this.lowFor !== reg.strings) {
+      this.lowFor = reg.strings;
+      this.lowNames = [];
+    }
+    const low = this.lowNames;
+    for (let i = low.length; i < reg.strings.length; i++) low.push(reg.strings[i].toLowerCase());
+    const pyramid = new Array(BINS * 2).fill(0);
+    const gens = new Map<number, number>();
+    const surnames = new Map<number, number>();
+    const perRegion = new Map<number, number>();
+    const favorites: PersonRef[] = [];
+    let n = 0, alive = 0, dead = 0, ageSum = 0, spawned = 0;
+    let longest = 0, oldestLiving = 0, mostKids = 0, mostDesc = 0, mostMoves = 0;
+    const matched = new Int32Array(reg.size);
+    let m = 0;
+    for (let id = 1; id < reg.size; id++) {
+      if (reg.birth[id] === UNKNOWN) continue;
+      const isAlive = reg.death[id] === ALIVE;
+      if (g.alive === false && isAlive) continue;
+      const p = isAlive ? this.persons.get(id) : undefined;
+      const rid = isAlive ? (p ? p.regionId : -1) : reg.diedIn[id];
+      if (g.set && !g.set.has(rid)) continue;
+      if (g.pred && !g.pred(id, p)) continue;
+      n++;
+      const end = isAlive ? today : reg.death[id];
+      const age = Math.floor((end - reg.birth[id]) / YEAR_DAYS);
+      ageSum += age;
+      if (isAlive) alive++;
+      else dead++;
+      pyramid[(reg.sex(id) === 'M' ? 0 : BINS) + Math.min(BINS - 1, Math.floor(age / 5))]++;
+      gens.set(reg.gen[id], (gens.get(reg.gen[id]) ?? 0) + 1);
+      surnames.set(reg.last[id], (surnames.get(reg.last[id]) ?? 0) + 1);
+      if (rid >= 0) perRegion.set(rid, (perRegion.get(rid) ?? 0) + 1);
+      if (reg.has(id, FLAG.SPAWNED)) spawned++;
+      if (reg.has(id, FLAG.FAVORITE) && favorites.length < 200) favorites.push(this.ref(id));
+      const span = end - reg.birth[id];
+      if (!isAlive && (!longest || span > reg.death[longest] - reg.birth[longest])) longest = id;
+      if (isAlive && (!oldestLiving || reg.birth[id] < reg.birth[oldestLiving])) oldestLiving = id;
+      if (!mostKids || reg.nKids[id] > reg.nKids[mostKids]) mostKids = id;
+      if (!mostDesc || reg.desc[id] > reg.desc[mostDesc]) mostDesc = id;
+      if (!mostMoves || reg.moves[id] > reg.moves[mostMoves]) mostMoves = id;
+      if (toks.length) {
+        const f = low[reg.first[id]], l = low[reg.last[id]];
+        if (!toks.every((t) => f.includes(t) || l.includes(t))) continue;
+      }
+      matched[m++] = id;
+    }
+    // Top of the list only: numeric keys packed with the index, sorted once.
+    const key = (id: number) => {
+      const end = reg.death[id] === ALIVE ? today : reg.death[id];
+      switch (sort) {
+        case 'young': return end - reg.birth[id];
+        case 'newest': return -(reg.death[id] === ALIVE ? reg.birth[id] : reg.death[id]);
+        default: return -(end - reg.birth[id]);
+      }
+    };
+    const want = Math.min(m, Math.max(1, limit));
+    let shown: number[];
+    if (sort === 'name') {
+      const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+      shown = [...matched.subarray(0, m)].sort((a, b) => cmp(reg.strings[reg.last[a]], reg.strings[reg.last[b]]) || cmp(reg.strings[reg.first[a]], reg.strings[reg.first[b]])).slice(0, want);
+    } else {
+      const k = new Float64Array(m);
+      for (let i = 0; i < m; i++) k[i] = key(matched[i]) * 16777216 + i;
+      k.sort();
+      shown = [];
+      for (let i = 0; i < want; i++) shown.push(matched[((k[i] % 16777216) + 16777216) % 16777216]);
+    }
+    const people: PlacePerson[] = shown.map((id) => {
+      const p = this.persons.get(id);
+      const rid = p ? p.regionId : reg.diedIn[id];
+      const at = rid >= 0 ? this.where(rid) : '';
+      const role = p ? `${at}${at ? ' · ' : ''}${this.doing(p).split(' · ')[0]}` : `Died ${Clock.dateOf(reg.death[id], this.clock.startYear).replace(/^.*?(\d{4}).*$/, '$1')}${at ? ` in ${at}` : ''}`;
+      return { ...this.ref(id), role, years: -1 };
+    });
+    const { towns, countries } = this.byTown(perRegion);
+    const first = towns.length ? this.regions.get(towns[0].id) : undefined;
+    const records: PlaceStatsMsg['records'] = [];
+    const yrs = (id: number) => Math.floor(((reg.death[id] === ALIVE ? today : reg.death[id]) - reg.birth[id]) / YEAR_DAYS);
+    if (longest) records.push({ label: 'Longest life', ref: this.ref(longest), value: `${yrs(longest)} years` });
+    if (oldestLiving) records.push({ label: 'Oldest living', ref: this.ref(oldestLiving), value: `${yrs(oldestLiving)} years` });
+    if (mostKids && reg.nKids[mostKids]) records.push({ label: 'Most children', ref: this.ref(mostKids), value: `${reg.nKids[mostKids]}` });
+    if (mostDesc && reg.desc[mostDesc]) records.push({ label: 'Most descendants', ref: this.ref(mostDesc), value: this.descCount(mostDesc).toLocaleString('en-US') });
+    if (mostMoves && reg.moves[mostMoves]) records.push({ label: 'Most moves', ref: this.ref(mostMoves), value: `${reg.moves[mostMoves]}` });
+    const zero = { births: 0, deaths: 0, inMig: 0, outMig: 0 };
+    return {
+      type: 'placeStats',
+      kind: 'group',
+      id: 0,
+      group,
+      mode: 'registry',
+      name: g.name,
+      country: '',
+      countryId: g.ci,
+      date: this.clock.format(),
+      regions: 0,
+      pos: first ? [first.placeLng, first.placeLat] : null,
+      living: n,
+      alive,
+      dead,
+      households: 0,
+      avgHousehold: 0,
+      couples: 0,
+      singles: 0,
+      alone: 0,
+      avgAge: n ? ageSum / n : 0,
+      employment: 0,
+      unemployed: 0,
+      students: 0,
+      retired: 0,
+      homeless: 0,
+      spawned,
+      bornHere: 0,
+      homes: { cap: 0, used: 0 },
+      jobs: { cap: 0, used: 0 },
+      year: zero,
+      lastYear: zero,
+      stages: [0, 0, 0, 0, 0],
+      pyramid,
+      gens: [...gens].sort((a, b) => a[0] - b[0]).map(([gen, count]) => ({ gen, count })),
+      history: [],
+      surnames: [...surnames].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([sid, count]) => ({ name: reg.strings[sid], count })),
+      families: [],
+      people,
+      peopleTotal: m,
+      cameFrom: [],
+      leftFor: [],
+      towns,
+      countries,
       records,
       favorites,
     };
@@ -2968,7 +3323,8 @@ export class Sim {
         this.post(this.worldStats());
         break;
       case 'placeStats': {
-        const s = this.placeStats(m.kind === 'country' ? 'country' : 'town', +m.id, String(m.q ?? ''), +m.limit || 300, String(m.sort ?? 'age'));
+        const kind = m.kind === 'country' || m.kind === 'group' ? m.kind : 'town';
+        const s = this.placeStats(kind, +m.id, String(m.q ?? ''), +m.limit || 300, String(m.sort ?? 'age'), String(m.group ?? ''));
         if (s) this.post(s);
         break;
       }

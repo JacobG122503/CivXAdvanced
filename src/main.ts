@@ -51,7 +51,13 @@ const controls = initControls({
   cancelSkip: () => send({ type: 'cancelSkip' }),
 });
 const hud = initHud();
-const summary = initSummary();
+const summary = initSummary({
+  selectPerson: (id) => select({ kind: 'person', id }),
+  openTown: (id) => {
+    tree.close();
+    world.openPlace('town', id);
+  },
+});
 const spawn = initSpawn();
 initDocks(['tools', 'inspector', 'hud']);
 // The user's building-type corrections, applied to every later load.
@@ -134,7 +140,7 @@ const people = initPeoplePanel({
 });
 const world = initWorld({
   request: () => send({ type: 'worldStats' }),
-  requestPlace: (kind, id, q, limit, sort) => send({ type: 'placeStats', kind, id, q, limit, sort }),
+  requestPlace: (kind, id, q, limit, sort, group) => send({ type: 'placeStats', kind, id, q, limit, sort, group }),
   selectPerson: (id) => select({ kind: 'person', id }),
   selectRegion: (id) => select({ kind: 'region', id }),
   flyTo: (pos) => map.flyTo({ center: pos, zoom: Math.max(12, map.getZoom()), duration: 1600 }),

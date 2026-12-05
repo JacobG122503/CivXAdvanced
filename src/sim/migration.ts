@@ -14,10 +14,10 @@ import { CONFIG } from '../config';
 import { fastDist, haversine } from '../shared/geo';
 import { joinPaths, straightPath, type Path } from '../path/router';
 import { MODE } from '../world/roadGraph';
-import { EV } from './registry';
+import { EV, FLAG } from './registry';
 import type { Region } from '../world/region';
 import type { Household } from './household';
-import { movingUnit } from './lifecycle';
+import { movingUnit, split } from './lifecycle';
 import type { Person } from './person';
 import type { Sim } from './sim';
 
@@ -226,8 +226,16 @@ export function tryMigrate(sim: Sim, p: Person, pressured: boolean) {
   const rooted = closeFamilyHere(sim, p);
   if (!pushed && rooted && rng.chance(0.6)) return;
   // Family first: the old move near their children, young parents near the grandparents.
+  let leftBehind: Person | null = null;
+  // A partner who lives elsewhere: a spouse comes along; otherwise the move ends it.
+  if (p.partnerId != null && !unit.some((m) => m.id === p.partnerId)) {
+    const q = sim.persons.get(p.partnerId);
+    if (q && q.state !== 'MIGRATING' && sim.reg.has(p.id, FLAG.MARRIED)) unit.push(q);
+    else if (q) leftBehind = q;
+  }
   const fam = rooted ? null : familyTown(sim, p, age);
   if (fam && rng.chance(age >= 65 ? 0.65 : kids ? 0.4 : 0.25) && fam.r.vacancy >= 1) {
+    if (leftBehind) split(sim, p, leftBehind, false, false);
     beginMigration(sim, unit, fam.r, undefined, 0, WHY.FAMILY, fam.rel);
     return;
   }
@@ -238,7 +246,9 @@ export function tryMigrate(sim: Sim, p: Person, pressured: boolean) {
   else if (age < 32 && !kids) why = rng.chance(0.55) ? WHY.WORK : rng.chance(0.6) ? WHY.CITY : WHY.FRESH;
   else why = rng.chance(0.7) ? WHY.WORK : WHY.FRESH;
   const target = chooseDestination(sim, from, unit, pressured, why);
-  if (target) beginMigration(sim, unit, target, undefined, 0, why);
+  if (!target) return;
+  if (leftBehind) split(sim, p, leftBehind, false, false);
+  beginMigration(sim, unit, target, undefined, 0, why);
 }
 
 /** Parents or children (not in the same home) living in the same town. */

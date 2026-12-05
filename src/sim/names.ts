@@ -520,9 +520,34 @@ for (const pool of Object.values(P))
     }
   }
 
+/** Every pool with this family name, accents ignored (Garcia is French, Filipino and, as García, Spanish). */
+const plain = (x: string) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const poolsBySurname = new Map<string, Pool[]>();
+for (const pool of Object.values(P))
+  for (const s of pool.s) {
+    const forms = pool.fem ? [s, pool.fem(s)] : [s];
+    for (const f of forms) {
+      const k = plain(f);
+      const l = poolsBySurname.get(k);
+      if (!l) poolsBySurname.set(k, [pool]);
+      else if (!l.includes(pool)) l.push(pool);
+    }
+  }
+
 /** The pool a family name comes from, if it is one of ours. */
 export function poolOf(last: string): Pool | undefined {
-  return bySurname.get(last)?.pool;
+  return bySurname.get(last)?.pool ?? poolsBySurname.get(plain(last))?.[0];
+}
+
+/**
+ * The tradition a child of this family is named in: of the cultures the name belongs to, one this
+ * place has (weighted as it has them); else the name's first culture.
+ */
+export function familyPool(rng: Rng, last: string, local: NameMix): Pool | undefined {
+  const ps = poolsBySurname.get(plain(last));
+  if (!ps) return undefined;
+  const here = local.filter((m) => ps.includes(m.pool));
+  return here.length ? pickPool(rng, here) : ps[0];
 }
 
 /** A family name in the form for this sex (Kowalski / Kowalska, Ivanov / Ivanova, Jónsson / Jónsdóttir). */

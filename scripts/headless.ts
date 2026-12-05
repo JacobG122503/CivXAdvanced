@@ -13,6 +13,7 @@ import { Gazetteer } from '../src/world/gazetteer';
 import { Sim } from '../src/sim/sim';
 import { DAY, YEAR_DAYS } from '../src/sim/clock';
 import { MODE } from '../src/world/roadGraph';
+import { FLAG } from '../src/sim/registry';
 import type { AnyMsg } from '../src/shared/messages';
 
 const [regionFile, tileFile, yearsArg, seedArg] = process.argv.slice(2);
@@ -105,6 +106,16 @@ for (let y = 1; y <= years; y++) {
     console.log(
       `year ${sim.clock.year}: living ${sim.alive.length} (awake ${sim.awake.length}, here ${r.residents}, homes ${r.occHomes}/${r.homeCap}, employed ${adults.filter((p) => p.workId != null || p.workPending).length}/${adults.length}, avg age ${avgAge.toFixed(1)}), ` +
         `${towns} towns in ${countries.size} countries, births/deaths last yr ${sim.lastYearBirths}/${sim.lastYearDeaths}, ever ${sim.reg.count}, gen ${sim.maxGen}, ${(performance.now() - t).toFixed(0)} ms`,
+    );
+    const grown = sim.alive.filter((p) => p.ageYears(today) >= 25);
+    const married = grown.filter((p) => sim.reg.has(p.id, FLAG.MARRIED)).length;
+    const partnered = grown.filter((p) => p.partnerId != null).length;
+    const wives = grown.filter((p) => p.sex === 'F' && sim.reg.has(p.id, FLAG.MARRIED));
+    const tookName = wives.filter((p) => sim.reg.birthName(p.id) !== p.last).length;
+    const tl = sim.tally!;
+    console.log(
+      `  25+: ${((partnered / Math.max(1, grown.length)) * 100).toFixed(0)}% partnered, ${((married / Math.max(1, grown.length)) * 100).toFixed(0)}% married; wives with a new name ${tookName}/${wives.length}; ` +
+        `so far ${tl.couples} couples, ${tl.weddings} weddings, ${tl.divorces} divorces, ${tl.breakUps} break-ups`,
     );
   }
 }

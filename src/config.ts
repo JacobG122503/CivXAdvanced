@@ -56,12 +56,19 @@ export const CONFIG = {
     studentMax: 17,
     adultMax: 64,
     /**
-     * Births per partnered woman (18-44) per year, before housing pressure. 0.15 grows a world by
-     * about 0.9% a year, like the real one today (0.22 doubled it every 37 years).
+     * Births per partnered woman (18-44) per year, before housing pressure. About 0.16 grows a world
+     * by under 1% a year, like the real one today (0.22 doubled it every 37 years); break-ups and
+     * divorces take some couples out of the running, hence a touch above 0.15.
      */
-    fertility: 0.15,
+    fertility: 0.16,
     maxChildren: 5,
     pairChanceMonthly: 0.06,
+    /** Yearly chance a couple living together marries: first year, years 1-5, later. */
+    marry: [0.08, 0.2, 0.06],
+    /** Yearly chance a marriage ends in divorce: first 10 years, after (about a third end so). */
+    divorce: [0.018, 0.008],
+    /** Yearly chance an unmarried couple splits up: living together, living apart. */
+    breakUp: [0.07, 0.15],
     leaveHomeMonthly: 0.05,
     /** Search radii in metres. */
     jobRadius: 15000,

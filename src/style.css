@@ -206,6 +206,7 @@ section.fold.folded > .fold-body { display: none; }
 .sum-head { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
 .sum-sub { color: var(--dim); margin: -4px 0 14px; }
 .sum-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+.sum-grid.five { grid-template-columns: repeat(5, 1fr); }
 .sum-grid .stat { padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: rgba(0, 0, 0, 0.2); }
 .sum-grid .stat b { display: block; font-size: 19px; font-variant-numeric: tabular-nums; }
 .sum-grid .stat span { color: var(--dim); font-size: 11px; }
@@ -214,6 +215,15 @@ section.fold.folded > .fold-body { display: none; }
 .sum-cols section { min-width: 0; }
 .sum-list { display: grid; grid-template-columns: 1fr auto auto; gap: 3px 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .sum-list .dim { text-align: right; }
+.sum-favsec { margin-bottom: 16px; }
+.sum-favsec .sum-grid { margin-bottom: 10px; }
+.sum-favs { display: grid; grid-template-columns: max-content 1fr max-content; font-size: 12.5px; }
+.sum-fav { display: contents; }
+.sum-fav > div { padding: 6px 8px; border-top: 1px solid var(--line); line-height: 1.6; }
+.sum-fav > div:last-child { text-align: right; font-size: 11.5px; line-height: 1.4; }
+.sum-fav.gone > div:not(:first-child) { opacity: 0.7; }
+.sum-list .link, .sum-favs .link { color: inherit; border-bottom: 1px dotted var(--dim); }
+.sum-list .link:hover, .sum-favs .link:hover { color: var(--accent); }
 .up { color: var(--good); }
 .down { color: var(--bad); }
 
@@ -380,3 +390,13 @@ button.more { width: 100%; margin: 8px 0 4px; }
 .famrow > b { color: var(--accent); text-align: right; font-variant-numeric: tabular-nums; padding-top: 2px; }
 .famrow .fm { display: flex; flex-wrap: wrap; gap: 3px; }
 button.primary { background: rgba(80, 225, 255, 0.16); border-color: rgba(80, 225, 255, 0.45); }
+
+/* Anything that opens the people behind a number. */
+#world-body [data-group], #world-body [data-tabgo] { cursor: pointer; }
+#world-body .tile[data-group]:hover, #world-body .tile[data-tabgo]:hover { border-color: var(--accent); background: rgba(80, 225, 255, 0.08); }
+#world-body .hb[data-group]:hover .hl { color: var(--accent); }
+#world-body .hb[data-group]:hover .ht i { filter: brightness(1.35); }
+#world-body .legend span[data-group]:hover { color: var(--accent); }
+#world-body .agebar i[data-group]:hover { filter: brightness(1.3); }
+#world-body .pyramid [data-group]:hover > div { filter: brightness(1.45); }
+#world-body .pyramid [data-group] { padding: 1.5px 0; }

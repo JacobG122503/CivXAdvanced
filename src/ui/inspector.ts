@@ -122,8 +122,9 @@ export function initInspector(a: InspectorActions) {
     const sub = p.alive
       ? `${p.age} ${p.age === 1 ? 'year' : 'years'} · ${STAGE_TEXT[p.stage!] ?? ''} · Gen ${p.gen}`
       : `${yearOf(p.born)}–${yearOf(p.died!)} · aged ${p.age} · Gen ${p.gen}`;
+    const nee = p.birthName ? `<div class="sub">born ${esc(p.birthName)}</div>` : '';
     const head = `<div class="insp-head person-head ${p.sex === 'F' ? 'f' : 'm'}">
-        <div><h2>${p.spawned ? '<i class="star" title="Spawned">★</i>' : ''}${esc(p.name)} <span class="sex">${p.sex === 'F' ? '♀' : '♂'}</span></h2><div class="sub">${sub}</div></div>
+        <div><h2>${p.spawned ? '<i class="star" title="Spawned">★</i>' : ''}${esc(p.name)} <span class="sex">${p.sex === 'F' ? '♀' : '♂'}</span></h2><div class="sub">${sub}</div>${nee}</div>
         <div class="head-btns"><button class="fav ${p.favorite ? 'on' : ''}" data-action="fav" data-id="${p.id}" data-on="${p.favorite ? 1 : 0}" title="Favorite">${p.favorite ? '♥' : '♡'}</button><button class="close" data-action="close">×</button></div>
       </div>`;
 
@@ -153,8 +154,9 @@ export function initInspector(a: InspectorActions) {
         ${p.alive && (p.work || p.stage === 'ADULT') ? `<dt>Work</dt><dd>${p.work ? bLink(p.work) : '<span class="warn">Looking for work</span>'}</dd>` : ''}
         ${p.alive && p.stage === 'RETIRED' && !p.work ? '<dt>Work</dt><dd>Retired</dd>' : ''}
         ${p.alive && p.school ? `<dt>School</dt><dd>${bLink(p.school)}</dd>` : ''}
-        ${p.partner ? `<dt>Partner</dt><dd>${chip(p.partner)}${p.partnerSince ? ` <span class="dim">since ${esc(yearOf(p.partnerSince))}</span>` : ''}</dd>` : ''}
+        ${p.partner ? `<dt>${p.married ? (p.partner.sex === 'F' ? 'Wife' : 'Husband') : 'Partner'}</dt><dd>${chip(p.partner)}${p.married && p.marriedSince ? ` <span class="dim">married ${esc(yearOf(p.marriedSince))}</span>` : p.partnerSince ? ` <span class="dim">since ${esc(yearOf(p.partnerSince))}</span>` : ''}</dd>` : ''}
         ${p.latePartner ? `<dt>Late partner</dt><dd>${chip(p.latePartner)}</dd>` : ''}
+        ${p.exes?.length ? `<dt>${p.exes.length === 1 ? 'Ex' : 'Exes'}</dt><dd>${p.exes.map((x) => chip(x)).join(' ')}</dd>` : ''}
       </dl>`;
 
     const c = p.counts;

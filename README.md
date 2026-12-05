@@ -40,24 +40,35 @@ server gets a second one racing it after a few seconds; the first good answer wi
   pairing, migration) runs on day steps with everyone at home, at about a microsecond and a half per
   person per simulated year, the same speed from start to end. The bar shows the year reached and the
   time left. When it ends, a report shows population
-  then and now, births, deaths, couples, moves between towns, towns' growth, age groups, popular baby
-  names, common family names and notable people. `Esc` or ■ stops a skip early (the report covers the
-  years run).
+  then and now, births, deaths, couples, weddings, divorces, moves between towns, towns' growth, age
+  groups, popular baby names, common family names and notable people, and what happened to each of
+  your favourites (partners, weddings, break-ups, children and grandchildren born, moves, work,
+  death). Every name and town in it opens its full view. `Esc` or ■ stops a skip early (the report
+  covers the years run).
+- **Couples** get together, move in, and many marry within a few years; some split up (about a third
+  of marriages end in divorce, unmarried couples part more often), and older couples rarely do. After
+  a split one of them moves out (with children at home, usually him), and a partner living elsewhere
+  doesn't stay a partner when the other moves away. Whether a wife takes her husband's family name
+  follows the custom where they live (most do in the US, UK or Japan; almost none in Spain, Latin
+  America, China, Korea, the Arab world or Quebec); some go back to their own name after a divorce.
 - **Names** are local: each person's names come from the country they appear in (from bundled Natural
   Earth boundaries), with regional mixes where they differ (Quebec, Flanders/Wallonia, the Swiss
   language areas, US regions). A family keeps its naming tradition, so children are named in it, and
-  languages with gendered family names use them (Kowalski / Kowalska, Jónsson / Jónsdóttir).
+  languages with gendered family names use them (Kowalski / Kowalska, Jónsson / Jónsdóttir). A family
+  name shared by several traditions (Garcia, García) names children in the one the town has.
 - **Population panel** (bottom right): everyone in the world, this year's births and deaths, people
   moving town, employment, average age, households, everyone who ever lived, generations, countries,
   the age mix and population over time.
 - **Inspect** is the default: click a person, building or region marker. Clicking empty map shows that
   region. A person's panel shows what they are doing right now and what they do next and when ("Heads
   home · 4:50 PM · in 2 h 8 min"), today's routine as a timeline, where they were born, their birthday,
-  generation, town, home, work or school, partner, counts (children, grandchildren, descendants,
+  generation, town, home, work or school, partner (wife or husband once married), exes, the family name
+  they were born with if it changed, counts (children, grandchildren, descendants,
   siblings, ancestors, spawned ancestors, towns lived in, moves, years in this town), since when they've
   lived in their town and why they came, their household and what they live on (wage, partner's wage,
   savings, pension), their family as clickable names, and their life story (born, moved out,
-  partnered, jobs, children, moves with the reason for each, losses, death). **Kill** (click twice)
+  partnered, married, divorced or split up, name changes, jobs, children, moves with the reason for
+  each, losses, death). **Kill** (click twice)
   ends a life on the spot. The
   dead keep a full panel too. ★ marks people you spawned. **Find** flies to them wherever they are and
   follows them (their town loads if it isn't loaded); **Follow** locks the camera on them. A region's
@@ -78,15 +89,16 @@ server gets a second one racing it after a few seconds; the first good answer wi
   grandchildren, partners, moves, deaths, 100th birthdays) pops up as it happens, with clickable names.
   The same list's search box finds anyone who ever lived by name.
 - **World** (top bar or `W`): the big picture in tabs. *Overview*: living, ever lived, born, died,
-  generations, countries, towns, households, couples, average age, age at death, work, school,
-  retirement, people you spawned, population over time (hover for any year), life stages, people per
-  generation, age pyramid. *Places*: every country and town by population; click one for its full
+  generations, countries, towns, households, couples, married, divorced, singles, living alone,
+  average age, age at death, work, school, retirement, homelessness, people you spawned, favourites,
+  population over time (hover for any year), life stages, people per generation, age pyramid. Every
+  number, bar and slice opens the people behind it (see *Groups*). *Places*: every country and town by population; click one for its full
   view. *Favorites*: how many are alive and remembered, their average age, partners, children,
   descendants, the towns and countries they live in, their latest news, and all of them with what
   they're doing.
   *Records*: oldest living, longest life, most children, most descendants, most moves, farthest move,
-  biggest household. *Names*: biggest families (click one to find everyone with that name), this
-  year's baby names. *Chronicle*: the world's
+  biggest household. *Names*: biggest families and this year's baby names (click one for everyone
+  with that name). *Chronicle*: the world's
   history (first baby, first couple, first death, new generations, the first settlers of each
   country, population milestones, centenarians, record ages) and your favourites' lives.
 - **A town or a country** (from *Places*, a favourite's town, a region's **Town details**, or any
@@ -97,6 +109,13 @@ server gets a second one racing it after a few seconds; the first good answer wi
   leavers went; a country's towns; favourites living there; local records; family names; every
   household with its members; and everyone who lives there, searchable and sorted by age, name or
   newest arrival (all clickable). **Show on map** flies there; ← goes back.
+- **Groups**: a generation, a life stage, an age band (men or women), couples, the married, the
+  divorced, singles, people living alone, workers, job seekers, pupils, the retired, the homeless,
+  your spawns, your favourites, a family name, a first name, the dead, everyone ever born. Each gets
+  the same full view: notable people, life stages, generations, ages, where they live (or died) by
+  town and country, family names, households, and every one of them searchable and sortable, each
+  opening their panel (with **Find** to go to them). Clicking a number inside a town or a group narrows it
+  further (Wilton → Gen 3 in Wilton → Gen 3 women aged 30–34 in Wilton).
 - **Spawn** (`S`, `Esc` to leave): opens first name / last name / count / sex / age options and
   switches to a target cursor. Names left empty are chosen locally. Each click puts that many people
   exactly where you clicked; a single person opens in the inspector. Each gets the nearest free home, a job

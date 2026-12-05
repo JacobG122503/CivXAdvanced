@@ -9,7 +9,7 @@ export const ALIVE = 0x7fffffff;
 /** Birth day of an id that was never used (ids from very old saves can have holes). */
 export const UNKNOWN = -0x7fffffff;
 
-export const FLAG = { FEMALE: 1, SPAWNED: 2, CUSTOM: 4, FAVORITE: 8 } as const;
+export const FLAG = { FEMALE: 1, SPAWNED: 2, CUSTOM: 4, FAVORITE: 8, MARRIED: 16, DIVORCED: 32 } as const;
 
 /** Life events: [day, kind, arg]. */
 export const EV = {
@@ -25,6 +25,14 @@ export const EV = {
   ABROAD: 5,
   /** Why the last move happened; arg = reason (low 3 bits) | person it was about << 3. */
   WHY: 6,
+  /** Married; arg = spouse id. */
+  MARRIED: 7,
+  /** Divorced; arg = former spouse id. */
+  DIVORCED: 8,
+  /** Split up (never married); arg = former partner id. */
+  BROKE_UP: 9,
+  /** Changed family name; arg = string id of the name they had before. */
+  NAME: 10,
 } as const;
 
 type Int32Col = 'birth' | 'death' | 'mother' | 'father' | 'partner' | 'first' | 'last' | 'bornIn' | 'diedIn' | 'kidHead' | 'nextM' | 'nextF' | 'evHead';
@@ -293,6 +301,27 @@ export class Registry {
   lastEvent(id: number, kind: number): number {
     for (let i = this.evHead[id]; i; i = this.ev[i * 4 + 3]) if (this.ev[i * 4 + 1] === kind) return this.ev[i * 4];
     return NaN;
+  }
+
+  /** Whether a and b had split up (divorce or break-up) on or before `day`. */
+  splitBy(a: number, b: number, day: number): boolean {
+    for (let i = this.evHead[a]; i; i = this.ev[i * 4 + 3]) {
+      const k = this.ev[i * 4 + 1];
+      if ((k === EV.DIVORCED || k === EV.BROKE_UP) && this.ev[i * 4 + 2] === b && this.ev[i * 4] <= day) return true;
+    }
+    return false;
+  }
+
+  /** The family name someone was born with (before any marriage). */
+  birthName(id: number): string {
+    let first = -1;
+    for (let i = this.evHead[id]; i; i = this.ev[i * 4 + 3]) if (this.ev[i * 4 + 1] === EV.NAME) first = this.ev[i * 4 + 2];
+    return this.strings[first >= 0 ? first : this.last[id]];
+  }
+
+  /** The id of an interned string, or -1 (without adding it). */
+  strId(s: string): number {
+    return this.sidx.get(s) ?? -1;
   }
 
   /** A person's events, oldest first. */

@@ -8,12 +8,19 @@ import { chip, esc, parts } from './people';
 
 export interface WorldActions {
   request(): void;
-  requestPlace(kind: 'town' | 'country', id: number, q: string, limit: number, sort: string): void;
+  requestPlace(kind: PlaceKind, id: number, q: string, limit: number, sort: string, group: string): void;
   selectPerson(id: number): void;
   selectRegion(id: number): void;
   flyTo(pos: [number, number]): void;
   searchPeople(q: string): void;
 }
+
+type PlaceKind = 'town' | 'country' | 'group';
+type PlaceRef = { kind: PlaceKind; id: number; group?: string };
+
+/** A tile, a bar or a slice that opens the group of people behind it. */
+const g = (key: string) => `data-group="${esc(key)}"`;
+const enc = (x: string) => encodeURIComponent(x);
 
 const TABS = ['Overview', 'Places', 'Favorites', 'Records', 'Names', 'Chronicle'] as const;
 type Tab = (typeof TABS)[number];
@@ -80,6 +87,30 @@ const bars = (rows: { label: string; value: number; extra?: string; attrs?: stri
     .join('')}</div>`;
 };
 
+function stageBar(stages: number[]) {
+  const total = stages.reduce((x, y) => x + y, 0);
+  if (!total) return '';
+  const rgb = (i: number) => `rgb(${STAGE_COLORS[i][0]},${STAGE_COLORS[i][1]},${STAGE_COLORS[i][2]})`;
+  return `<div class="agebar big">${stages.map((n, i) => (n ? `<i ${g(`stage:${i}`)} style="width:${(n / total) * 100}%;background:${rgb(i)}" title="${STAGE_NAMES[i]} ${num(n)}"></i>` : '')).join('')}</div>
+    <div class="legend">${stages.map((n, i) => `<span ${g(`stage:${i}`)}><i style="background:${rgb(i)}"></i>${STAGE_NAMES[i]} ${fmt(n)}</span>`).join('')}</div>`;
+}
+
+function pyramid(p: number[]) {
+  const max = Math.max(1, ...p);
+  const rows: string[] = [];
+  for (let b = 20; b >= 0; b--) {
+    const m = p[b], f = p[21 + b];
+    if (b > 18 && !m && !f) continue;
+    rows.push(
+      `<div class="m" ${g(`age:${b}:M`)}><div style="width:${(m / max) * 100}%" title="${num(m)}"></div></div><div class="age">${b * 5}${b === 20 ? '+' : ''}</div><div class="f" ${g(`age:${b}:F`)}><div style="width:${(f / max) * 100}%" title="${num(f)}"></div></div>`,
+    );
+  }
+  return `<div class="pyramid">${rows.join('')}</div>`;
+}
+
+const genBars = (gens: { gen: number; count: number }[], total: number) =>
+  bars(gens.map((x) => ({ label: x.gen === 1 ? 'Founders' : `Gen ${x.gen}`, value: x.count, attrs: g(`gen:${x.gen}`) })), total);
+
 export function initWorld(a: WorldActions) {
   const panel = document.getElementById('world')!;
   const body = document.getElementById('world-body')!;
@@ -100,7 +131,7 @@ export function initWorld(a: WorldActions) {
     if (waiting && performance.now() - asked < 30000) return;
     waiting = true;
     asked = performance.now();
-    if (place) a.requestPlace(place.kind, place.id, pq, plimit, psort);
+    if (place) a.requestPlace(place.kind, place.id, pq, plimit, psort, place.group ?? '');
     else a.request();
   };
   const answered = () => {
@@ -112,10 +143,22 @@ export function initWorld(a: WorldActions) {
   let last: WorldStatsMsg | null = null;
   let history: { year: number; pop: number }[] = [];
   /** The town or country being looked at, if any. */
-  let place: { kind: 'town' | 'country'; id: number } | null = null;
+  let place: PlaceRef | null = null;
   let pq = '', plimit = 300, psort = 'age';
   let lastPlace: PlaceStatsMsg | null = null;
-  const placeTrail: { kind: 'town' | 'country'; id: number }[] = [];
+  const placeTrail: PlaceRef[] = [];
+  const same = (p: PlaceStatsMsg) => !!place && p.kind === place.kind && p.id === place.id && (p.group ?? '') === (place.group ?? '');
+  /** A clicked group, narrowed to the place or group on screen (one filter of each sort). */
+  const compose = (key: string) => {
+    const base = !place ? [] : place.kind === 'group' ? place.group!.split('|') : [`${place.kind}:${place.id}`];
+    const k = key.split(':')[0];
+    const past = ['dead', 'ever', 'born'];
+    const keep = base.filter((x) => {
+      const bk = x.split(':')[0];
+      return bk !== k && bk !== 'all' && !((past.includes(k) || k === 'all') && past.includes(bk));
+    });
+    return [...keep, key].join('|');
+  };
 
   tabsEl.innerHTML = TABS.map((t) => `<button data-tab="${t}">${t}</button>`).join('');
   const markTab = () => tabsEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
@@ -137,10 +180,18 @@ export function initWorld(a: WorldActions) {
   };
 
   body.addEventListener('click', (e) => {
-    const t = (e.target as HTMLElement).closest('[data-person], [data-region], [data-chron], [data-town], [data-country], [data-surname], [data-act], [data-psort]') as HTMLElement | null;
+    const t = (e.target as HTMLElement).closest('[data-person], [data-group], [data-tabgo], [data-region], [data-chron], [data-town], [data-country], [data-surname], [data-act], [data-psort]') as HTMLElement | null;
     if (!t) return;
     if (t.dataset.person) a.selectPerson(+t.dataset.person);
-    else if (t.dataset.town) openPlace('town', +t.dataset.town);
+    else if (t.dataset.group) openPlace('group', 0, compose(t.dataset.group));
+    else if (t.dataset.tabgo) {
+      tab = t.dataset.tabgo as Tab;
+      localStorage.setItem('ws.worldTab', tab);
+      place = null;
+      placeTrail.length = 0;
+      markTab();
+      if (last) render(last);
+    } else if (t.dataset.town) openPlace('town', +t.dataset.town);
     else if (t.dataset.country) openPlace('country', +t.dataset.country);
     else if (t.dataset.surname) a.searchPeople(t.dataset.surname);
     else if (t.dataset.region) a.selectRegion(+t.dataset.region);
@@ -152,14 +203,14 @@ export function initWorld(a: WorldActions) {
     } else if (t.dataset.act === 'back') {
       placeTrail.pop();
       const prev = placeTrail.pop();
-      if (prev) openPlace(prev.kind, prev.id);
+      if (prev) openPlace(prev.kind, prev.id, prev.group);
       else {
         place = null;
         body.innerHTML = '';
         markTab();
         refreshNow();
       }
-    } else if (t.dataset.act === 'fly' && lastPlace) a.flyTo(lastPlace.pos);
+    } else if (t.dataset.act === 'fly' && lastPlace?.pos) a.flyTo(lastPlace.pos);
     else if (t.dataset.act === 'inspect' && lastPlace) a.selectRegion(lastPlace.id);
     else if (t.dataset.act === 'more') {
       plimit += 500;
@@ -192,9 +243,9 @@ export function initWorld(a: WorldActions) {
     clearTimeout(poll);
     ask();
   }
-  function openPlace(kind: 'town' | 'country', id: number) {
+  function openPlace(kind: PlaceKind, id: number, group?: string) {
     if (!open) set(true);
-    place = { kind, id };
+    place = kind === 'group' ? { kind, id: 0, group } : { kind, id };
     placeTrail.push(place);
     pq = '';
     plimit = 300;
@@ -247,48 +298,39 @@ export function initWorld(a: WorldActions) {
   });
 
   function overview(s: WorldStatsMsg) {
-    const tile = (v: string, k: string) => `<div class="tile"><b>${v}</b><span>${k}</span></div>`;
-    const total = s.stages.reduce((x, y) => x + y, 0);
-    const rgb = (i: number) => `rgb(${STAGE_COLORS[i][0]},${STAGE_COLORS[i][1]},${STAGE_COLORS[i][2]})`;
-    const stages = total
-      ? `<div class="agebar big">${s.stages.map((n, i) => (n ? `<i style="width:${(n / total) * 100}%;background:${rgb(i)}" title="${STAGE_NAMES[i]} ${num(n)}"></i>` : '')).join('')}</div>
-         <div class="legend">${s.stages.map((n, i) => `<span><i style="background:${rgb(i)}"></i>${STAGE_NAMES[i]} ${fmt(n)}</span>`).join('')}</div>`
-      : '';
-    const max = Math.max(1, ...s.pyramid);
-    const rows: string[] = [];
-    for (let b = 20; b >= 0; b--) {
-      const m = s.pyramid[b], f = s.pyramid[21 + b];
-      if (b > 18 && !m && !f) continue;
-      rows.push(`<div class="m"><div style="width:${(m / max) * 100}%" title="${num(m)}"></div></div><div class="age">${b * 5}${b === 20 ? '+' : ''}</div><div class="f"><div style="width:${(f / max) * 100}%" title="${num(f)}"></div></div>`);
-    }
+    const tile = (v: string, k: string, key = '') => `<div class="tile" ${key.startsWith('tab:') ? `data-tabgo="${key.slice(4)}"` : key ? g(key) : ''}><b>${v}</b><span>${k}</span></div>`;
     const yrs = s.years < 1 ? `${Math.round(s.years * 365)} days` : s.years < 10 ? s.years.toFixed(1) : num(s.years);
     return `<div class="tiles four">
-        ${tile(fmt(s.living), 'alive now')}
-        ${tile(fmt(s.ever), 'ever lived')}
-        ${tile(fmt(s.births), 'born')}
-        ${tile(fmt(s.deaths), 'died')}
-        ${tile(yrs, s.years < 1 ? 'since it began' : 'years since it began')}
-        ${tile(String(s.maxGen), s.maxGen === 1 ? 'generation' : 'generations')}
-        ${tile(num(s.nCountries), s.nCountries === 1 ? 'country' : 'countries')}
-        ${tile(fmt(s.nTowns), s.nTowns === 1 ? 'town' : 'towns')}
-        ${tile(fmt(s.households), 'households')}
-        ${tile(s.avgHousehold ? s.avgHousehold.toFixed(1) : '—', 'per household')}
-        ${tile(fmt(s.couples), 'couples')}
-        ${tile(fmt(s.singles), 'single adults')}
-        ${tile(s.living ? s.avgAge.toFixed(1) : '—', 'average age')}
-        ${tile(s.lifeExp ? s.lifeExp.toFixed(1) : '—', 'average age at death')}
-        ${tile(s.living ? `${Math.round(s.employment * 100)}%` : '—', 'adults working')}
-        ${tile(fmt(s.unemployed), 'looking for work')}
-        ${tile(fmt(s.students), 'in school')}
-        ${tile(fmt(s.retired), 'retired')}
-        ${tile(fmt(s.homeless), 'without a home')}
-        ${tile(fmt(s.spawned), 'spawned by you')}
+        ${tile(fmt(s.living), 'alive now', 'all')}
+        ${tile(fmt(s.ever), 'ever lived', 'ever')}
+        ${tile(fmt(s.births), 'born', 'born')}
+        ${tile(fmt(s.deaths), 'died', 'dead')}
+        ${tile(yrs, s.years < 1 ? 'since it began' : 'years since it began', 'tab:Chronicle')}
+        ${tile(String(s.maxGen), s.maxGen === 1 ? 'generation' : 'generations', `gen:${s.maxGen}`)}
+        ${tile(num(s.nCountries), s.nCountries === 1 ? 'country' : 'countries', 'tab:Places')}
+        ${tile(fmt(s.nTowns), s.nTowns === 1 ? 'town' : 'towns', 'tab:Places')}
+        ${tile(fmt(s.households), 'households', 'all')}
+        ${tile(s.avgHousehold ? s.avgHousehold.toFixed(1) : '—', 'per household', 'alone')}
+        ${tile(fmt(s.couples), 'couples', 'couples')}
+        ${tile(fmt(s.married), 'married', 'married')}
+        ${tile(fmt(s.divorced), 'divorced', 'divorced')}
+        ${tile(fmt(s.singles), 'single adults', 'singles')}
+        ${tile(s.living ? s.avgAge.toFixed(1) : '—', 'average age', 'all')}
+        ${tile(s.lifeExp ? s.lifeExp.toFixed(1) : '—', 'average age at death', 'dead')}
+        ${tile(s.living ? `${Math.round(s.employment * 100)}%` : '—', 'adults working', 'working')}
+        ${tile(fmt(s.unemployed), 'looking for work', 'unemployed')}
+        ${tile(fmt(s.students), 'in school', 'school')}
+        ${tile(fmt(s.retired), 'retired', 'retired')}
+        ${tile(fmt(s.homeless), 'without a home', 'homeless')}
+        ${tile(fmt(s.spawned), 'spawned by you', 'spawned')}
+        ${tile(fmt(s.favorites), 'favorites', 'favs')}
+        ${tile(fmt(s.alone), 'living alone', 'alone')}
       </div>
       <h3>Population</h3>${popChart(s.history)}
-      <h3>Life stages</h3>${stages}
+      <h3>Life stages</h3>${stageBar(s.stages)}
       <div class="cols">
-        <section><h3>Living, by generation</h3>${bars(s.gens.map((g) => ({ label: g.gen === 1 ? 'Founders' : `Gen ${g.gen}`, value: g.count })), s.living)}</section>
-        <section><h3>Ages ♂ / ♀</h3><div class="pyramid">${rows.join('')}</div></section>
+        <section><h3>Living, by generation</h3>${genBars(s.gens, s.living)}</section>
+        <section><h3>Ages ♂ / ♀</h3>${pyramid(s.pyramid)}</section>
       </div>`;
   }
 
@@ -309,9 +351,9 @@ export function initWorld(a: WorldActions) {
   }
 
   function names(s: WorldStatsMsg) {
-    const list = (xs: { name: string; count: number }[]) => bars(xs.map((x) => ({ label: esc(x.name), value: x.count })));
+    const list = (xs: { name: string; count: number }[]) => bars(xs.map((x) => ({ label: `<a class="link">${esc(x.name)}</a>`, value: x.count, attrs: g(`first:${enc(x.name)}`) })));
     return `<div class="cols">
-        <section><h3>Biggest families</h3>${bars(s.surnames.map((x) => ({ label: `<a class="link">${esc(x.name)}</a>`, value: x.count, attrs: `data-surname="${esc(x.name)}"` })))}</section>
+        <section><h3>Biggest families</h3>${bars(s.surnames.map((x) => ({ label: `<a class="link">${esc(x.name)}</a>`, value: x.count, attrs: g(`surname:${enc(x.name)}`) })))}</section>
         <section><h3>Baby girls this year</h3>${list(s.girls)}<h3 style="margin-top:12px">Baby boys this year</h3>${list(s.boys)}</section>
       </div>`;
   }
@@ -326,7 +368,7 @@ export function initWorld(a: WorldActions) {
   function favorites(s: WorldStatsMsg) {
     const f = s.favs;
     if (!f.alive && !f.dead) return '<div class="dim" style="padding:12px 2px">No favorites yet. Tap ♡ on anyone to follow their life here.</div>';
-    const tile = (v: string, k: string) => `<div class="tile"><b>${v}</b><span>${k}</span></div>`;
+    const tile = (v: string, k: string, key = 'favs') => `<div class="tile" ${g(key)}><b>${v}</b><span>${k}</span></div>`;
     const rows = f.list
       .map((e) => `<div class="frow ${e.alive ? '' : 'gone'}">${chip(e)}<span class="dim">${esc(e.alive ? e.doing : e.note ?? '')}</span><span class="dim">${esc(e.where)}</span></div>`)
       .join('');
@@ -360,7 +402,7 @@ export function initWorld(a: WorldActions) {
 
   /** The full view of a town or country. The search box stays put while the rest refreshes. */
   function renderPlace(p: PlaceStatsMsg) {
-    if (!place || p.kind !== place.kind || p.id !== place.id) return;
+    if (!same(p)) return;
     lastPlace = p;
     history = p.history.length > 800 ? thin(p.history) : p.history;
     date.textContent = p.date.replace(/,.*$/, '');
@@ -368,7 +410,7 @@ export function initWorld(a: WorldActions) {
       body.innerHTML = `<div class="place-head">
           <button data-act="back" title="Back">←</button>
           <div class="ph-title"><h2 id="place-name"></h2><div id="place-sub" class="dim"></div></div>
-          <div class="ph-btns"><button data-act="fly">Show on map</button>${p.kind === 'town' ? '<button data-act="inspect">Inspect</button>' : ''}</div>
+          <div class="ph-btns">${p.pos ? '<button data-act="fly">Show on map</button>' : ''}${p.kind === 'town' ? '<button data-act="inspect">Inspect</button>' : ''}</div>
         </div>
         <div id="place-content"></div>
         <h3>People <span id="place-count" class="dim"></span></h3>
@@ -382,74 +424,112 @@ export function initWorld(a: WorldActions) {
     body.querySelector('#place-sub')!.innerHTML =
       p.kind === 'town'
         ? `Town${p.country ? ` in <a class="link" data-country="${p.countryId}">${esc(p.country)}</a>` : ''}${p.regions > 1 ? ` · ${p.regions} areas` : ''}`
-        : `Country · ${num(p.towns.length)} ${p.towns.length === 1 ? 'town' : 'towns'} with people`;
+        : p.kind === 'country'
+          ? `Country · ${num(p.towns.length)} ${p.towns.length === 1 ? 'town' : 'towns'} with people`
+          : p.mode === 'registry'
+            ? `${num(p.living)} people · ${num(p.alive ?? 0)} living · ${num(p.dead ?? 0)} died`
+            : `${num(p.living)} ${p.living === 1 ? 'person' : 'people'} · ${num(p.towns.length)} ${p.towns.length === 1 ? 'town' : 'towns'}`;
     body.querySelector('#place-content')!.innerHTML = placeBody(p);
     body.querySelector('#place-count')!.textContent = `${num(p.peopleTotal)}${pq ? ' found' : ''}`;
     body.querySelector('#place-people')!.innerHTML =
       p.people
-        .map((x) => `<div class="pprow">${chip(x)}<span class="dim">${esc(x.role)}</span><span class="dim">${x.years ? `${x.years} yr${x.years === 1 ? '' : 's'} here` : 'new'}</span></div>`)
+        .map((x) => `<div class="pprow">${chip(x)}<span class="dim">${esc(x.role)}</span><span class="dim">${x.years < 0 ? '' : x.years ? `${x.years} yr${x.years === 1 ? '' : 's'} here` : 'new'}</span></div>`)
         .join('') + (p.peopleTotal > p.people.length ? `<button class="more" data-act="more">Show more (${num(p.peopleTotal - p.people.length)} left)</button>` : '');
     body.scrollTop = keep;
   }
 
   function placeBody(p: PlaceStatsMsg) {
-    const tile = (v: string, k: string) => `<div class="tile"><b>${v}</b><span>${k}</span></div>`;
-    const total = p.stages.reduce((x, y) => x + y, 0);
-    const rgb = (i: number) => `rgb(${STAGE_COLORS[i][0]},${STAGE_COLORS[i][1]},${STAGE_COLORS[i][2]})`;
-    const stages = total
-      ? `<div class="agebar big">${p.stages.map((n, i) => (n ? `<i style="width:${(n / total) * 100}%;background:${rgb(i)}" title="${STAGE_NAMES[i]} ${num(n)}"></i>` : '')).join('')}</div>
-         <div class="legend">${p.stages.map((n, i) => `<span><i style="background:${rgb(i)}"></i>${STAGE_NAMES[i]} ${fmt(n)}</span>`).join('')}</div>`
-      : '';
-    const max = Math.max(1, ...p.pyramid);
-    const rows: string[] = [];
-    for (let b = 20; b >= 0; b--) {
-      const m = p.pyramid[b], f = p.pyramid[21 + b];
-      if (b > 18 && !m && !f) continue;
-      rows.push(`<div class="m"><div style="width:${(m / max) * 100}%" title="${num(m)}"></div></div><div class="age">${b * 5}${b === 20 ? '+' : ''}</div><div class="f"><div style="width:${(f / max) * 100}%" title="${num(f)}"></div></div>`);
-    }
+    const tile = (v: string, k: string, key = '') => `<div class="tile" ${key ? g(key) : ''}><b>${v}</b><span>${k}</span></div>`;
     const yr = (y: PlaceStatsMsg['year']) => `<td>${num(y.births)}</td><td>${num(y.deaths)}</td><td>${num(y.inMig)}</td><td>${num(y.outMig)}</td>`;
     const where = (xs: { name: string; count: number; id: number }[]) =>
       bars(xs.map((x) => ({ label: `<a class="link">${esc(x.name)}</a>`, value: x.count, attrs: p.kind === 'town' ? `data-town="${x.id}"` : `data-country="${x.id}"` })));
+    const townBars = (xs: PlaceStatsMsg['towns']) =>
+      bars(xs.map((t) => ({ label: `<a class="link">${esc(t.name)}</a>${t.country ? ` <small class="dim">${esc(t.country)}</small>` : ''}`, value: t.count, attrs: `data-town="${t.id}"` })), p.living);
+    const countryBars = (xs: { name: string; count: number; id: number }[]) =>
+      bars(xs.map((c) => ({ label: `<a class="link">${esc(c.name)}</a>`, value: c.count, attrs: `data-country="${c.id}"` })), p.living);
     const fams = p.families
       .filter((f) => f.size > 1)
       .slice(0, 60)
       .map((f) => `<div class="famrow"><b>${f.size}</b>${chip(f.lead)}<span class="fm">${f.members.map((m) => chip(m)).join('')}${f.size - 1 > f.members.length ? ` <small class="dim">+${f.size - 1 - f.members.length}</small>` : ''}</span></div>`)
       .join('');
+    const surnames = bars(p.surnames.map((x) => ({ label: `<a class="link">${esc(x.name)}</a>`, value: x.count, attrs: g(`surname:${enc(x.name)}`) })), p.living);
+    const favs = p.favorites.length ? `<h3>♥ Favorites</h3><div class="chips-wrap">${p.favorites.map((r) => chip(r)).join('')}</div>` : '';
+    const recs = p.records.length
+      ? `<h3>Notable people</h3><div class="records">${p.records.map((r) => `<div class="rec"><span class="rl">${esc(r.label)}</span><span class="rv">${esc(r.value)}</span><span class="rp">${r.ref ? chip(r.ref) : ''}</span></div>`).join('')}</div>`
+      : '';
+    const gensAges = `<div class="cols">
+        <section><h3>${p.mode === 'registry' ? 'By generation' : 'Living, by generation'}</h3>${genBars(p.gens, p.living)}</section>
+        <section><h3>${p.mode === 'registry' ? 'Ages (at death for the dead)' : 'Ages'} ♂ / ♀</h3>${pyramid(p.pyramid)}</section>
+      </div>`;
+    const spread = (label: string) =>
+      p.towns.length
+        ? `<div class="cols">
+            <section><h3>${label}</h3>${townBars(p.towns.slice(0, 40))}${p.towns.length > 40 ? `<div class="dim">+${num(p.towns.length - 40)} more towns</div>` : ''}</section>
+            <section><h3>Countries</h3>${countryBars(p.countries ?? [])}</section>
+          </div>`
+        : '';
+
+    if (p.mode === 'registry') {
+      const deadOnly = !p.alive;
+      return `<div class="tiles four">
+          ${tile(fmt(p.living), 'people')}
+          ${tile(fmt(p.alive ?? 0), 'living', 'all')}
+          ${tile(fmt(p.dead ?? 0), 'died', 'dead')}
+          ${tile(p.living ? p.avgAge.toFixed(1) : '—', deadOnly ? 'average age at death' : 'average age (at death for the dead)')}
+          ${tile(fmt(p.spawned), 'spawned by you', 'spawned')}
+          ${tile(String(p.gens.length), p.gens.length === 1 ? 'generation' : 'generations')}
+          ${tile(fmt(p.towns.length), p.towns.length === 1 ? 'town' : 'towns')}
+          ${tile(fmt(p.countries?.length ?? 0), (p.countries?.length ?? 0) === 1 ? 'country' : 'countries')}
+        </div>
+        ${recs}
+        ${gensAges}
+        ${spread(deadOnly ? 'Where they died' : 'Where they are (or died)')}
+        ${favs}
+        <h3>Family names</h3>${surnames}`;
+    }
+
+    const isGroup = p.kind === 'group';
     return `<div class="tiles four">
-        ${tile(fmt(p.living), 'people')}
-        ${tile(fmt(p.households), 'households')}
+        ${tile(fmt(p.living), 'people', 'all')}
+        ${tile(fmt(p.households), 'households', 'all')}
         ${tile(p.avgHousehold ? p.avgHousehold.toFixed(1) : '—', 'per household')}
-        ${tile(fmt(p.alone), 'living alone')}
+        ${tile(fmt(p.alone), 'living alone', 'alone')}
         ${tile(p.living ? p.avgAge.toFixed(1) : '—', 'average age')}
-        ${tile(p.living ? `${Math.round(p.employment * 100)}%` : '—', 'adults working')}
-        ${tile(fmt(p.unemployed), 'looking for work')}
-        ${tile(fmt(p.students), 'in school')}
-        ${tile(fmt(p.retired), 'retired')}
-        ${tile(fmt(p.couples), 'couples')}
-        ${tile(fmt(p.singles), 'single adults')}
-        ${tile(fmt(p.bornHere), 'born here')}
-        ${tile(p.homes.cap ? `${fmt(p.homes.used)}<small>/${fmt(p.homes.cap)}</small>` : fmt(p.homes.used), 'homes lived in')}
-        ${tile(p.jobs.cap ? `${fmt(p.jobs.used)}<small>/${fmt(p.jobs.cap)}</small>` : fmt(p.jobs.used), 'jobs filled')}
-        ${tile(fmt(p.homeless), 'without a home')}
-        ${tile(fmt(p.spawned), 'spawned by you')}
+        ${tile(p.living ? `${Math.round(p.employment * 100)}%` : '—', 'adults working', 'working')}
+        ${tile(fmt(p.unemployed), 'looking for work', 'unemployed')}
+        ${tile(fmt(p.students), 'in school', 'school')}
+        ${tile(fmt(p.retired), 'retired', 'retired')}
+        ${tile(fmt(p.couples), 'couples', 'couples')}
+        ${tile(fmt(p.singles), 'single adults', 'singles')}
+        ${isGroup ? tile(fmt(p.towns.length), p.towns.length === 1 ? 'town' : 'towns') : tile(fmt(p.bornHere), 'born here')}
+        ${isGroup ? '' : tile(p.homes.cap ? `${fmt(p.homes.used)}<small>/${fmt(p.homes.cap)}</small>` : fmt(p.homes.used), 'homes lived in')}
+        ${isGroup ? '' : tile(p.jobs.cap ? `${fmt(p.jobs.used)}<small>/${fmt(p.jobs.cap)}</small>` : fmt(p.jobs.used), 'jobs filled')}
+        ${tile(fmt(p.homeless), 'without a home', 'homeless')}
+        ${tile(fmt(p.spawned), 'spawned by you', 'spawned')}
       </div>
-      <table class="ytable"><tr><th></th><th>Born</th><th>Died</th><th>Moved in</th><th>Moved out</th></tr>
+      ${
+        isGroup
+          ? ''
+          : `<table class="ytable"><tr><th></th><th>Born</th><th>Died</th><th>Moved in</th><th>Moved out</th></tr>
         <tr><th>This year</th>${yr(p.year)}</tr><tr><th>Last year</th>${yr(p.lastYear)}</tr></table>
-      <h3>Population</h3>${popChart(history)}
-      <h3>Life stages</h3>${stages}
-      <div class="cols">
-        <section><h3>Living, by generation</h3>${bars(p.gens.map((g) => ({ label: g.gen === 1 ? 'Founders' : `Gen ${g.gen}`, value: g.count })), p.living)}</section>
-        <section><h3>Ages ♂ / ♀</h3><div class="pyramid">${rows.join('')}</div></section>
-      </div>
-      ${p.kind === 'country' ? `<h3>Towns</h3>${bars(p.towns.map((t) => ({ label: `<a class="link">${esc(t.name)}</a>`, value: t.count, attrs: `data-town="${t.id}"` })), p.living)}` : ''}
-      <div class="cols">
+      <h3>Population</h3>${popChart(history)}`
+      }
+      ${recs}
+      <h3>Life stages</h3>${stageBar(p.stages)}
+      ${gensAges}
+      ${isGroup ? spread('Where they live') : ''}
+      ${p.kind === 'country' ? `<h3>Towns</h3>${townBars(p.towns)}` : ''}
+      ${
+        isGroup
+          ? ''
+          : `<div class="cols">
         <section><h3>Came from</h3>${where(p.cameFrom)}</section>
         <section><h3>Left for</h3>${where(p.leftFor)}</section>
-      </div>
-      ${p.favorites.length ? `<h3>♥ Favorites here</h3><div class="chips-wrap">${p.favorites.map((r) => chip(r)).join('')}</div>` : ''}
-      ${p.records.length ? `<h3>Records</h3><div class="records">${p.records.map((r) => `<div class="rec"><span class="rl">${esc(r.label)}</span><span class="rv">${esc(r.value)}</span><span class="rp">${r.ref ? chip(r.ref) : ''}</span></div>`).join('')}</div>` : ''}
+      </div>`
+      }
+      ${favs}
       <div class="cols">
-        <section><h3>Family names</h3>${bars(p.surnames.map((x) => ({ label: `<a class="link">${esc(x.name)}</a>`, value: x.count, attrs: `data-surname="${esc(x.name)}"` })), p.living)}</section>
+        <section><h3>Family names</h3>${surnames}</section>
         <section><h3>Households</h3><div class="fams">${fams || '<div class="dim">—</div>'}</div></section>
       </div>`;
   }
@@ -488,7 +568,7 @@ export function initWorld(a: WorldActions) {
     },
     place(p: PlaceStatsMsg) {
       if (!open) return;
-      if (place && p.kind === place.kind && p.id === place.id) answered();
+      if (same(p)) answered();
       renderPlace(p);
     },
     openPlace,

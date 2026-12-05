@@ -6,10 +6,10 @@
 import { CONFIG } from '../config';
 import { fastDist } from '../shared/geo';
 import { YEAR_DAYS } from './clock';
-import { firstName, pickPool, poolOf, surnameFor } from './names';
+import { familyPool, firstName, pickPool, surnameFor } from './names';
 import { annualMortality, stageFor, type Person } from './person';
-import { EV } from './registry';
-import { tryMigrate } from './migration';
+import { EV, FLAG } from './registry';
+import { beginMigration, chooseDestination, tryMigrate, WHY } from './migration';
 import type { Sim } from './sim';
 
 const L = CONFIG.life;
@@ -127,6 +127,9 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
   const stage = p.lifeStage;
   if (stage !== 'ADULT' && stage !== 'RETIRED') return;
 
+  // Each couple is looked at once, from her side: marrying, moving in, splitting up.
+  if (p.sex === 'F' && p.partnerId != null) couple(sim, p, age, months);
+
   let pressured = !p.housed;
   if (stage === 'ADULT') {
     if (p.workId == null && !p.workPending) p.unemployedMonths += months;
@@ -236,6 +239,11 @@ function pair(sim: Sim, a: Person, b: Person) {
   sim.reg.event(b.id, today, EV.PAIRED, a.id);
   if (sim.tally) sim.tally.couples++;
   sim.onPaired(a, b);
+  moveIn(sim, a, b);
+}
+
+/** A couple moves in together: into whoever has their own place, or a new home for both. */
+function moveIn(sim: Sim, a: Person, b: Person) {
   const aOwn = a.housed && !livingWithParents(sim, a);
   const bOwn = b.housed && !livingWithParents(sim, b);
   if (aOwn || bOwn) {
@@ -267,10 +275,13 @@ function birth(sim: Sim, mother: Person, father: Person) {
   const sex = rng.chance(0.51) ? 'M' : 'F';
   const hh = sim.households.get(mother.householdId!)!;
   const home = mother.homeId != null ? sim.buildings.get(mother.homeId) : undefined;
-  const last = surnameFor(rng.chance(0.7) ? father.last : mother.last, sex);
+  // Married parents nearly always pass on his name (often hers already); unmarried ones mostly do.
+  const married = sim.reg.has(mother.id, FLAG.MARRIED) && mother.partnerId === father.id;
+  const last = surnameFor(rng.chance(married ? 0.97 : 0.75) ? father.last : mother.last, sex);
   const region = sim.regions.get(mother.regionId) ?? sim.regions.at(mother.x, mother.y);
   // Named in the family's tradition; failing that, the local one.
-  const pool = poolOf(last) ?? poolOf(mother.last) ?? pickPool(rng, sim.nameMix(region));
+  const local = sim.nameMix(region);
+  const pool = familyPool(rng, last, local) ?? familyPool(rng, mother.last, local) ?? pickPool(rng, local);
   const baby = sim.createPerson({
     sex,
     birthDay: sim.clock.day,
@@ -308,11 +319,14 @@ export function die(sim: Sim, p: Person) {
     t.deaths++;
     t.deathAgeSum += age;
     t.deathAgeN++;
-    if (!t.oldestDeath || age > t.oldestDeath.age) t.oldestDeath = { name: p.name, age };
+    if (!t.oldestDeath || age > t.oldestDeath.age) t.oldestDeath = { id: p.id, name: p.name, age };
   }
   if (p.partnerId != null) {
     const q = sim.persons.get(p.partnerId);
-    if (q && q.partnerId === p.id) q.partnerId = null;
+    if (q && q.partnerId === p.id) {
+      q.partnerId = null;
+      sim.reg.set(q.id, FLAG.MARRIED, false);
+    }
   }
   sim.reg.died(p.id, sim.clock.day, p.regionId);
   sim.onDeath(p, age);
@@ -320,3 +334,114 @@ export function die(sim: Sim, p: Person) {
   sim.removePerson(p);
 }
 
+
+/**
+ * Share of wives who take the husband's family name, by the main naming tradition where they live. Spanish
+ * and Latin American, Chinese, Korean, Vietnamese, Arab, Persian, Greek, Icelandic, Quebec,
+ * Ethiopian and Somali women keep theirs; elsewhere most take it (in Japan the law asks for one).
+ */
+const TAKES_NAME: Record<string, number> = {
+  es: 0.02, mx: 0.02, qc: 0.02, is: 0.02, gr: 0.05, ar: 0.02, ma: 0.05, fa: 0.02, cn: 0.02, kr: 0.01, vn: 0.02,
+  id: 0.05, et: 0.02, so: 0.02, it: 0.25, pt: 0.5, br: 0.6, th: 0.6, pk: 0.5, bd: 0.5, gh: 0.6, sn: 0.5, cd: 0.5,
+  af: 0.3, jp: 0.96, in: 0.75, tr: 0.9,
+};
+
+/** One couple's year (or months): moving in, marrying, splitting up. p is the woman. */
+function couple(sim: Sim, p: Person, age: number, months: number) {
+  const q = sim.persons.get(p.partnerId!);
+  if (!q || q.partnerId !== p.id || p.state === 'MIGRATING' || q.state === 'MIGRATING') return;
+  const reg = sim.reg, rng = sim.rng, today = sim.clock.day;
+  const married = reg.has(p.id, FLAG.MARRIED);
+  const since = reg.lastEvent(p.id, married ? EV.MARRIED : EV.PAIRED);
+  const years = Number.isNaN(since) ? 20 : (today - since) / YEAR_DAYS;
+  const together = p.householdId != null && p.householdId === q.householdId;
+  const qa = q.ageYears(today);
+  // Older couples rarely part.
+  const calm = Math.min(age, qa) >= 50 ? 0.4 : 1;
+  const end = married ? L.divorce[years < 10 ? 0 : 1] : L.breakUp[together ? 0 : 1];
+  if (rng.chance(per(end * calm, months))) {
+    split(sim, p, q, married, together);
+    return;
+  }
+  if (!together) {
+    // Living apart: they keep trying to find a place together.
+    if (rng.chance(per(0.6, months))) moveIn(sim, p, q);
+    return;
+  }
+  if (!married && age >= 18 && qa >= 18 && rng.chance(per(L.marry[years < 1 ? 0 : years < 5 ? 1 : 2], months))) marry(sim, p, q);
+}
+
+function marry(sim: Sim, wife: Person, husband: Person) {
+  const reg = sim.reg, today = sim.clock.day;
+  reg.set(wife.id, FLAG.MARRIED, true);
+  reg.set(husband.id, FLAG.MARRIED, true);
+  reg.event(wife.id, today, EV.MARRIED, husband.id);
+  reg.event(husband.id, today, EV.MARRIED, wife.id);
+  // The custom of the place they live in (its main naming tradition) decides.
+  const name = surnameFor(husband.last, 'F');
+  const r = sim.regions.get(wife.regionId);
+  const main = r ? sim.nameMix(r).reduce((a, b) => (b.w > a.w ? b : a), { pool: { id: '' }, w: -1 } as { pool: { id: string }; w: number }).pool.id : '';
+  if (name !== wife.last && sim.rng.chance(TAKES_NAME[main] ?? 0.8)) setLast(sim, wife, name);
+  if (sim.tally) sim.tally.weddings++;
+  sim.onMarried(wife, husband);
+}
+
+function setLast(sim: Sim, p: Person, last: string) {
+  sim.reg.event(p.id, sim.clock.day, EV.NAME, sim.reg.str(p.last));
+  sim.reg.rename(p.id, p.first, last);
+  p.last = last;
+}
+
+/** A couple parts. Living together, one moves out (with children at home, usually him). */
+export function split(sim: Sim, a: Person, b: Person, married: boolean, together: boolean) {
+  const reg = sim.reg, rng = sim.rng, today = sim.clock.day;
+  a.partnerId = null;
+  b.partnerId = null;
+  const kind = married ? EV.DIVORCED : EV.BROKE_UP;
+  reg.event(a.id, today, kind, b.id);
+  reg.event(b.id, today, kind, a.id);
+  if (married) {
+    reg.set(a.id, FLAG.MARRIED, false);
+    reg.set(b.id, FLAG.MARRIED, false);
+    reg.set(a.id, FLAG.DIVORCED, true);
+    reg.set(b.id, FLAG.DIVORCED, true);
+    // Some go back to the name they had before.
+    for (const m of [a, b]) {
+      if (!rng.chance(0.35)) continue;
+      const before = reg.birthName(m.id);
+      if (before !== m.last) setLast(sim, m, before);
+    }
+  }
+  if (sim.tally) {
+    if (married) sim.tally.divorces++;
+    else sim.tally.breakUps++;
+  }
+  sim.onSplit(a, b, married);
+  if (!together) return;
+  const hh = sim.households.get(a.householdId!);
+  let kids = false;
+  if (hh) for (const id of hh.members) if (reg.isParentOf(a.id, id) || reg.isParentOf(b.id, id)) {
+    const k = sim.persons.get(id);
+    if (k && k.ageYears(today) < 18) kids = true;
+  }
+  const him = a.sex === 'M' ? a : b, her = him === a ? b : a;
+  const leaver = rng.chance(kids ? 0.8 : 0.5) ? him : her;
+  if (leaver.aslot >= 0) {
+    const home = sim.findHome(sim.homePos(leaver), L.homeRadius);
+    if (home) {
+      sim.moveUnitToHome([leaver], home.id);
+      sim.ensureAssignments(leaver);
+      return;
+    }
+  } else {
+    const r = sim.regions.get(leaver.regionId);
+    if (r && r.vacancy >= 1) {
+      sim.moveUnitToRegion([leaver], r.id);
+      return;
+    }
+  }
+  // Nothing free in town: a fresh start somewhere else.
+  const from = sim.regions.get(leaver.regionId);
+  const to = from ? chooseDestination(sim, from, [leaver], true, WHY.FRESH) : null;
+  if (to) beginMigration(sim, [leaver], to, undefined, 0, WHY.FRESH);
+}

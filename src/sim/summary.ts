@@ -3,16 +3,20 @@
  * shown when it ends.
  */
 import type { Sim } from './sim';
-import type { SkipSummaryMsg } from '../shared/messages';
+import type { PersonRef, SkipFavs, SkipSummaryMsg, TownRef } from '../shared/messages';
+import { ALIVE, EV } from './registry';
 
 export interface Tally {
   births: number;
   deaths: number;
   couples: number;
+  weddings: number;
+  divorces: number;
+  breakUps: number;
   moved: number;
   deathAgeSum: number;
   deathAgeN: number;
-  oldestDeath: { name: string; age: number } | null;
+  oldestDeath: { id: number; name: string; age: number } | null;
   boys: Map<string, number>;
   girls: Map<string, number>;
   flows: Map<string, number>;
@@ -53,7 +57,7 @@ function snapshot(sim: Sim): Snapshot {
 
 export function startTally(sim: Sim): Tally {
   return {
-    births: 0, deaths: 0, couples: 0, moved: 0, deathAgeSum: 0, deathAgeN: 0, oldestDeath: null,
+    births: 0, deaths: 0, couples: 0, weddings: 0, divorces: 0, breakUps: 0, moved: 0, deathAgeSum: 0, deathAgeN: 0, oldestDeath: null,
     boys: new Map(), girls: new Map(), flows: new Map(),
     before: snapshot(sim),
   };
@@ -80,11 +84,11 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
   const where = (id: number) => sim.where(id);
 
   // Towns: biggest now, with their change.
-  const byTown = new Map<string, { before: number; after: number }>();
+  const byTown = new Map<string, { id: number; before: number; after: number }>();
   const add = (id: number, k: 'before' | 'after', n: number) => {
     const name = label(id);
     let t = byTown.get(name);
-    if (!t) byTown.set(name, (t = { before: 0, after: 0 }));
+    if (!t) byTown.set(name, (t = { id, before: 0, after: 0 }));
     t[k] += n;
   };
   for (const [id, n] of b.towns) add(id, 'before', n);
@@ -95,38 +99,40 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
     .map(([name, t]) => ({ name, ...t }));
 
   // People worth naming.
-  let oldest: { name: string; age: number } | null = null;
-  let mostKids: { name: string; count: number } | null = null;
+  let oldest: { id: number; name: string; age: number } | null = null;
+  let mostKids: { id: number; name: string; count: number } | null = null;
   const surnames = new Map<string, number>();
   for (const p of sim.alive) {
     const age = p.ageYears(today);
-    if (!oldest || age > oldest.age) oldest = { name: p.name, age };
+    if (!oldest || age > oldest.age) oldest = { id: p.id, name: p.name, age };
     const kids = sim.reg.nKids[p.id];
-    if (kids && (!mostKids || kids > mostKids.count)) mostKids = { name: p.name, count: kids };
+    if (kids && (!mostKids || kids > mostKids.count)) mostKids = { id: p.id, name: p.name, count: kids };
     surnames.set(p.last, (surnames.get(p.last) ?? 0) + 1);
   }
-  let biggest: { name: string; size: number } | null = null;
+  let biggest: { id: number; name: string; size: number } | null = null;
   for (const hh of sim.households.values()) {
     if (!biggest || hh.members.size > biggest.size) {
       const m = sim.persons.get(hh.members.values().next().value!);
-      if (m) biggest = { name: m.last, size: hh.members.size };
+      if (m) biggest = { id: m.id, name: m.last, size: hh.members.size };
     }
   }
 
-  const flowsByTown = new Map<string, number>();
+  const flowsByTown = new Map<string, { fromId: number; toId: number; count: number }>();
   for (const [k, count] of t.flows) {
     const [from, to] = k.split('>').map(Number);
     if (label(from) === label(to)) continue;
     const a = where(from), z = where(to);
     const key = `${a}\u0000${z}`;
-    flowsByTown.set(key, (flowsByTown.get(key) ?? 0) + count);
+    const f = flowsByTown.get(key);
+    if (f) f.count += count;
+    else flowsByTown.set(key, { fromId: from, toId: to, count });
   }
   const flows = [...flowsByTown]
-    .sort((x, y) => y[1] - x[1])
+    .sort((x, y) => y[1].count - x[1].count)
     .slice(0, 6)
-    .map(([k, count]) => {
+    .map(([k, f]) => {
       const [from, to] = k.split('\u0000');
-      return { from, to, count };
+      return { from, to, ...f };
     });
 
   return {
@@ -143,6 +149,9 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
     births: t.births,
     deaths: t.deaths,
     couples: t.couples,
+    weddings: t.weddings,
+    divorces: t.divorces,
+    breakUps: t.breakUps,
     moved: t.moved,
     deathAge: t.deathAgeN ? t.deathAgeSum / t.deathAgeN : 0,
     oldestDeath: t.oldestDeath,
@@ -154,5 +163,112 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
     surnames: top(surnames, 5),
     towns,
     flows,
+    favs: favStory(sim, b.day, label),
   };
+}
+
+/** Each favourite's skip in a few facts: partners, children, descendants, moves, work, death. */
+function favStory(sim: Sim, start: number, label: (id: number) => string): SkipFavs | null {
+  if (!sim.favs.size) return null;
+  const reg = sim.reg;
+  const town = (rid: number): TownRef | string => (sim.regions.get(rid) ? { town: label(rid), id: rid } : label(rid));
+  const out: SkipFavs = { alive: [0, 0], died: 0, couples: 0, weddings: 0, splits: 0, kids: 0, grandkids: 0, later: 0, moved: 0, towns: 0, list: [] };
+  const nowTowns = new Set<string>();
+  const ids = [...sim.favs].filter((id) => reg.known(id) && reg.birth[id] <= start && (reg.death[id] === ALIVE || reg.death[id] >= start));
+  for (const id of ids) {
+    const alive = reg.death[id] === ALIVE;
+    out.alive[0]++;
+    if (alive) out.alive[1]++;
+    else out.died++;
+    const facts: (string | PersonRef | TownRef)[][] = [];
+    const evs = reg.events(id);
+    // Where they lived when the skip began.
+    let home = reg.bornIn[id];
+    for (const e of evs) if (e.kind === EV.MOVED && e.day < start) home = e.arg;
+    const during = evs.filter((e) => e.day >= start);
+    for (const e of during) {
+      if (!reg.known(e.arg)) continue;
+      if (e.kind === EV.PAIRED) {
+        out.couples++;
+        facts.push(['Got together with ', sim.ref(e.arg)]);
+      } else if (e.kind === EV.MARRIED) {
+        out.weddings++;
+        facts.push(['Married ', sim.ref(e.arg)]);
+      } else if (e.kind === EV.DIVORCED) {
+        out.splits++;
+        facts.push(['Divorced ', sim.ref(e.arg)]);
+      } else if (e.kind === EV.BROKE_UP) {
+        out.splits++;
+        facts.push(['Split up with ', sim.ref(e.arg)]);
+      }
+    }
+    const partner = reg.partner[id];
+    if (partner > 0 && reg.known(partner) && reg.death[partner] !== ALIVE && reg.death[partner] >= start && (alive || reg.death[id] >= reg.death[partner]) && !reg.splitBy(id, partner, reg.death[partner]))
+      facts.push(['Lost ', sim.ref(partner)]);
+    // Children, then later generations, born during the skip.
+    const kids = reg.kids(id).filter((k) => reg.birth[k] >= start);
+    if (kids.length) {
+      out.kids += kids.length;
+      const f: (string | PersonRef)[] = [`${kids.length === 1 ? 'A child' : `${kids.length} children`}: `];
+      kids.forEach((k, i) => f.push(...(i ? [', '] : []), sim.ref(k)));
+      facts.push(f);
+    }
+    let gk = 0, later = 0;
+    let frontier = reg.kids(id), depth = 2;
+    const seen = new Set<number>(frontier);
+    while (frontier.length) {
+      const next: number[] = [];
+      for (const x of frontier)
+        for (const c of reg.kids(x)) {
+          if (seen.has(c)) continue;
+          seen.add(c);
+          next.push(c);
+          if (reg.birth[c] >= start) {
+            if (depth === 2) gk++;
+            else later++;
+          }
+        }
+      frontier = next;
+      depth++;
+    }
+    out.grandkids += gk;
+    out.later += later;
+    if (gk) facts.push([`${gk.toLocaleString('en-US')} grandchild${gk === 1 ? '' : 'ren'}`]);
+    if (later) facts.push([`${later.toLocaleString('en-US')} great-grandchild${later === 1 ? '' : 'ren'} and later`]);
+    // Moves between towns.
+    const path: (string | TownRef)[] = [town(home)];
+    let lastName = label(home);
+    for (const e of during) {
+      if (e.kind !== EV.MOVED || label(e.arg) === lastName) continue;
+      lastName = label(e.arg);
+      path.push(' → ', town(e.arg));
+    }
+    if (path.length > 1) {
+      out.moved++;
+      facts.push(['Moved ', ...path]);
+    }
+    const job = [...during].reverse().find((e) => e.kind === EV.JOB);
+    if (job) {
+      const w = reg.strings[job.arg];
+      facts.push([w.startsWith('work in') ? `Works in ${w.slice(8)}` : `Works at ${w}`]);
+    }
+    let where: TownRef | null = null, doing = '';
+    if (!alive) {
+      const d = reg.diedIn[id];
+      facts.push(['Died', ...(d >= 0 ? [' in ', town(d)] : [])]);
+    } else {
+      const p = sim.persons.get(id);
+      if (p) {
+        const t = town(p.regionId);
+        where = typeof t === 'string' ? null : t;
+        nowTowns.add(label(p.regionId));
+        doing = sim.doing(p).split(' · ')[0];
+      }
+    }
+    out.list.push({ who: sim.ref(id), facts, where, doing });
+  }
+  out.towns = nowTowns.size;
+  // The eventful first; the dead after the living.
+  out.list.sort((a, b) => Number(b.who.alive) - Number(a.who.alive) || b.facts.length - a.facts.length || a.who.name.localeCompare(b.who.name));
+  return out;
 }

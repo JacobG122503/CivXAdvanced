@@ -128,6 +128,12 @@ export interface PersonInfo {
   household: PersonRef[];
   partner: PersonRef | null;
   partnerSince?: string;
+  married?: boolean;
+  marriedSince?: string;
+  /** Former partners and spouses (living or not). */
+  exes?: PersonRef[];
+  /** The family name they were born with, when it differs. */
+  birthName?: string;
   latePartner?: PersonRef | null;
   parents: PersonRef[];
   children: PersonRef[];
@@ -203,6 +209,10 @@ export interface WorldStatsMsg {
   households: number;
   avgHousehold: number;
   couples: number;
+  married: number;
+  divorced: number;
+  alone: number;
+  favorites: number;
   singles: number;
   avgAge: number;
   lifeExp: number;
@@ -252,15 +262,21 @@ export interface PlacePerson extends PersonRef {
 /** A town (every region sharing its name in one country) or a whole country. */
 export interface PlaceStatsMsg {
   type: 'placeStats';
-  kind: 'town' | 'country';
+  kind: 'town' | 'country' | 'group';
   id: number;
+  /** For a group: its filter, e.g. "gen:3|town:812". */
+  group?: string;
+  /** registry: the group includes the dead (fewer stats, ages are at death). */
+  mode: 'living' | 'registry';
   name: string;
   country: string;
   countryId: number;
   date: string;
   regions: number;
-  pos: [number, number];
+  pos: [number, number] | null;
   living: number;
+  alive?: number;
+  dead?: number;
   households: number;
   avgHousehold: number;
   couples: number;
@@ -288,7 +304,8 @@ export interface PlaceStatsMsg {
   peopleTotal: number;
   cameFrom: { name: string; count: number; id: number }[];
   leftFor: { name: string; count: number; id: number }[];
-  towns: { name: string; count: number; id: number }[];
+  towns: { name: string; count: number; id: number; country?: string }[];
+  countries?: { name: string; count: number; id: number }[];
   records: { label: string; ref?: PersonRef; value: string }[];
   favorites: PersonRef[];
 }
@@ -355,17 +372,49 @@ export interface SkipSummaryMsg {
   births: number;
   deaths: number;
   couples: number;
+  weddings: number;
+  divorces: number;
+  breakUps: number;
   moved: number;
   deathAge: number;
-  oldestDeath: { name: string; age: number } | null;
-  oldest: { name: string; age: number } | null;
-  mostKids: { name: string; count: number } | null;
-  biggest: { name: string; size: number } | null;
+  oldestDeath: { id: number; name: string; age: number } | null;
+  oldest: { id: number; name: string; age: number } | null;
+  mostKids: { id: number; name: string; count: number } | null;
+  biggest: { id: number; name: string; size: number } | null;
   boys: { name: string; count: number }[];
   girls: { name: string; count: number }[];
   surnames: { name: string; count: number }[];
-  towns: { name: string; before: number; after: number }[];
-  flows: { from: string; to: string; count: number }[];
+  /** id: a region of the town (-1 when unknown). */
+  towns: { name: string; id: number; before: number; after: number }[];
+  flows: { from: string; to: string; fromId: number; toId: number; count: number }[];
+  favs: SkipFavs | null;
+}
+
+/** A town name that opens the town's view. */
+export interface TownRef {
+  town: string;
+  id: number;
+}
+
+/** What happened to the player's favourites during a skip. */
+export interface SkipFavs {
+  alive: [number, number];
+  died: number;
+  couples: number;
+  weddings: number;
+  splits: number;
+  kids: number;
+  grandkids: number;
+  later: number;
+  moved: number;
+  towns: number;
+  list: {
+    who: PersonRef;
+    /** Each fact is text with people and towns woven in. */
+    facts: (string | PersonRef | TownRef)[][];
+    where: TownRef | null;
+    doing: string;
+  }[];
 }
 
 export type AnyMsg = { type: string; [k: string]: any };

@@ -249,7 +249,8 @@ export class RenderState {
             getFillColor: (i: number) => (rm.state[i] === 2 ? [70, 235, 130, 150] : [255, 140, 30, 160]),
             getLineColor: (i: number) => (rm.growth[i] < 0 ? [255, 80, 80, 255] : [255, 255, 255, 200]),
             stroked: true,
-            lineWidthMinPixels: 1,
+            lineWidthUnits: 'pixels',
+            getLineWidth: 1,
             pickable: true,
             updateTriggers: { getFillColor: rm, getRadius: rm, getLineColor: rm },
           }),
@@ -331,7 +332,8 @@ export class RenderState {
           getFillColor: [255, 196, 61, 255],
           getLineColor: [0, 0, 0, 255],
           stroked: true,
-          lineWidthMinPixels: 2,
+          lineWidthUnits: 'pixels',
+          getLineWidth: 2,
         }),
       );
     }
@@ -347,7 +349,8 @@ export class RenderState {
           radiusUnits: 'pixels',
           stroked: true,
           getLineColor: [0, 0, 0, 200],
-          lineWidthMinPixels: 0.8,
+          lineWidthUnits: 'pixels',
+          getLineWidth: 0.8,
           pickable: true,
         } as never),
       );
@@ -363,7 +366,8 @@ export class RenderState {
           filled: false,
           stroked: true,
           getLineColor: [255, 255, 255, 255],
-          lineWidthMinPixels: 2.5,
+          lineWidthUnits: 'pixels',
+          getLineWidth: 2.5,
         }),
       );
     }
