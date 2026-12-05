@@ -41,6 +41,8 @@ export class Region {
   names?: NameMix;
   /** Town name and country (index into the gazetteer's codes), worked out on first use. */
   town?: string;
+  /** The town name without accents or case: spellings that differ only so are one town. */
+  townKey?: string;
   country?: number;
   placePop = 0;
   placeLng: number;

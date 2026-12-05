@@ -236,41 +236,56 @@ export class RenderState {
     const rm = this.regionMsg;
     if (rm) {
       if (t.markers && lod.markers) {
-        const idx = [...Array(rm.n).keys()].filter((i) => rm.pop[i] > 0 || rm.state[i] >= 2);
+        // One circle per town where people live: size grows with population (log scale, so a
+        // village and a capital both read), click for the town.
+        const tw = rm.towns;
+        const idx = [...Array(tw.n).keys()].sort((a, b) => tw.pop[b] - tw.pop[a]);
+        const radius = (i: number) => 4 + 6 * Math.log10(tw.pop[i] + 1);
         out.push(
           new ScatterplotLayer({
             id: 'region-markers',
             data: idx,
-            getPosition: (i: number) => [rm.lng[i], rm.lat[i]],
-            getRadius: (i: number) => 120 + Math.sqrt(rm.pop[i]) * 22,
-            radiusUnits: 'meters',
-            radiusMinPixels: 3,
-            radiusMaxPixels: 60,
-            getFillColor: (i: number) => (rm.state[i] === 2 ? [70, 235, 130, 150] : [255, 140, 30, 160]),
-            getLineColor: (i: number) => (rm.growth[i] < 0 ? [255, 80, 80, 255] : [255, 255, 255, 200]),
+            getPosition: (i: number) => [tw.lng[i], tw.lat[i]],
+            getRadius: radius,
+            radiusUnits: 'pixels',
+            getFillColor: [255, 170, 50, 150],
+            getLineColor: [255, 255, 255, 210],
             stroked: true,
             lineWidthUnits: 'pixels',
             getLineWidth: 1,
             pickable: true,
-            updateTriggers: { getFillColor: rm, getRadius: rm, getLineColor: rm },
+            updateTriggers: { getRadius: rm },
           }),
         );
         if (lod.markerLabels) {
-          const big = idx.filter((i) => rm.pop[i] >= 1 && rm.labels[i]).sort((a, b) => rm.pop[b] - rm.pop[a]).slice(0, 60);
+          // Biggest first; a label that would sit on one already placed is left out (zoom in for it).
+          const px = 360 / (512 * Math.pow(2, this.zoom));
+          const boxes: number[][] = [];
+          const big: number[] = [];
+          for (const i of idx) {
+            if (big.length >= 120) break;
+            const k = Math.cos((tw.lat[i] * Math.PI) / 180);
+            const w = (tw.names[i].length + 7) * 7.2 * px, h = 15 * px * k;
+            const cy = tw.lat[i] + (radius(i) + 9) * px * k;
+            const b = [tw.lng[i] - w / 2, cy - h / 2, tw.lng[i] + w / 2, cy + h / 2];
+            if (boxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])) continue;
+            boxes.push(b);
+            big.push(i);
+          }
           out.push(
             new TextLayer({
               id: 'region-labels',
               data: big,
-              getPosition: (i: number) => [rm.lng[i], rm.lat[i]],
-              getText: (i: number) => `${rm.labels[i]} · ${fmt(rm.pop[i])}`,
+              getPosition: (i: number) => [tw.lng[i], tw.lat[i]],
+              getText: (i: number) => `${tw.names[i]} · ${fmt(tw.pop[i])}`,
               getSize: 12,
               getColor: [255, 255, 255, 235],
-              getPixelOffset: [0, -16],
+              getPixelOffset: (i: number) => [0, -radius(i) - 9],
               outlineWidth: 3,
               outlineColor: [0, 0, 0, 220],
               fontSettings: { sdf: true },
               characterSet: 'auto',
-              updateTriggers: { getText: rm },
+              updateTriggers: { getText: rm, getPixelOffset: rm },
             }),
           );
         }

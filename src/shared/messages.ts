@@ -58,6 +58,8 @@ export interface RegionsMsg {
   labels: string[];
   active: { id: number; bbox: BBox; pinned: boolean; loading: boolean }[];
   flows: { from: [number, number]; to: [number, number]; count: number }[];
+  /** One entry per town (all its grid cells together); id is the cell at its centre. */
+  towns: { n: number; ids: Int32Array; lng: Float64Array; lat: Float64Array; pop: Float32Array; names: string[] };
 }
 
 export interface PersonRef {

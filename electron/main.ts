@@ -188,7 +188,8 @@ async function createWindow() {
   await win.loadURL(appUrl);
 }
 
-if (!app.requestSingleInstanceLock()) app.quit();
+// One window per data folder: a run against another folder (WORLDSIM_USER_DATA) is its own world.
+if (!process.env.WORLDSIM_USER_DATA && !app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => {
     if (!mainWindow || HIDDEN) return;

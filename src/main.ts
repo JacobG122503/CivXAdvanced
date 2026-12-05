@@ -628,10 +628,14 @@ map.on('click', (e) => {
   }
   if (spawn.on) {
     send({ type: 'spawn', lng: ll[0], lat: ll[1], buildingId, ...spawn.options() });
+    spawn.clear();
     return;
   }
   if (layerId === 'agents' && info && rs.snapshot) select({ kind: 'person', id: rs.snapshot.ids[info.index] });
-  else if (layerId === 'region-markers' && info && rs.regionMsg) select({ kind: 'region', id: rs.regionMsg.ids[info.object as number] });
+  else if (layerId === 'region-markers' && info && rs.regionMsg) {
+    tree.close();
+    world.openPlace('town', rs.regionMsg.towns.ids[info.object as number]);
+  }
   else if (buildingId != null) select({ kind: 'building', id: buildingId });
   else {
     const rid = Math.floor((ll[1] + 90) / CONFIG.regionSizeDeg + 1e-9) * Math.round(360 / CONFIG.regionSizeDeg) + Math.floor((ll[0] + 180) / CONFIG.regionSizeDeg + 1e-9);

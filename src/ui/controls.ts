@@ -74,7 +74,14 @@ export function initControls(a: TimeActions) {
   };
   const skip = () => {
     const n = Math.round(Number(years.value));
-    if (n >= 1) a.skip(n);
+    if (!(n >= 1)) {
+      years.value = '';
+      years.focus();
+      return;
+    }
+    a.skip(n);
+    years.value = '';
+    years.blur();
   };
   play.onclick = () => setPaused(!paused);
   document.getElementById('skip-btn')!.onclick = skip;

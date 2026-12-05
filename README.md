@@ -59,8 +59,8 @@ server gets a second one racing it after a few seconds; the first good answer wi
 - **Population panel** (bottom right): everyone in the world, this year's births and deaths, people
   moving town, employment, average age, households, everyone who ever lived, generations, countries,
   the age mix and population over time.
-- **Inspect** is the default: click a person, building or region marker. Clicking empty map shows that
-  region. A person's panel shows what they are doing right now and what they do next and when ("Heads
+- **Inspect** is the default: click a person or a building; a town circle opens the town. Clicking
+  empty map shows that area. A person's panel shows what they are doing right now and what they do next and when ("Heads
   home · 4:50 PM · in 2 h 8 min"), today's routine as a timeline, where they were born, their birthday,
   generation, town, home, work or school, partner (wife or husband once married), exes, the family name
   they were born with if it changed, counts (children, grandchildren, descendants,
@@ -116,7 +116,7 @@ server gets a second one racing it after a few seconds; the first good answer wi
   town and country, family names, households, and every one of them searchable and sortable, each
   opening their panel (with **Find** to go to them). Clicking a number inside a town or a group narrows it
   further (Wilton → Gen 3 in Wilton → Gen 3 women aged 30–34 in Wilton).
-- **Spawn** (`S`, `Esc` to leave): opens first name / last name / count / sex / age options and
+- **Spawn** (`S`, `Esc` to leave; the fields clear after each placement, as the skip years do): opens first name / last name / count / sex / age options and
   switches to a target cursor. Names left empty are chosen locally. Each click puts that many people
   exactly where you clicked; a single person opens in the inspector. Each gets the nearest free home, a job
   or school, and starts their routine from there. A region where you place people is pinned (it
@@ -148,7 +148,8 @@ server gets a second one racing it after a few seconds; the first good answer wi
 - **Layers** (people, building outlines, streets, inter-city roads, town circles, migration
   flows, place labels, colour-by) are remembered between launches. **Migration flows** draws an arc
   for each move between towns: orange end = where people left, green end = where they went, wider =
-  more people.
+  more people. **Town circles** (zoomed out) mark every town where people live, one per town, with its
+  name and population; bigger = more people.
 - **World overview** zooms out to every populated region, with migration arcs (orange = origin,
   green = destination).
 - The side panels slide off the edge with their ‹ › handle and come back the same way.
@@ -169,6 +170,9 @@ Wilton, Iowa goes from 45 buildings (OSM) to 1,801 buildings with 1,762 househol
 comes from tile archives read with range requests (a few hundred kB per town); the current release
 is found in Overture's STAC catalog at run time, and everything is cached per region in IndexedDB.
 `npx tsx scripts/footprints.ts <lon> <lat>` prints the coverage of any place, source by source.
+
+**Trips** survive a reload: someone driving to another town when the world is saved finishes the
+drive off the map after it reopens, arriving when they would have.
 
 **Loading.** Nothing waits for downloads: there is no loading screen, the clock runs from the
 first second, and a region that is still loading simply fills in when it arrives (a town is usually

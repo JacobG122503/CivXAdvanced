@@ -16,7 +16,7 @@ export function lodFor(zoom: number): Lod {
     roads: zoom >= 12.5,
     agents: zoom >= 9,
     agentRadius: zoom < 13 ? 1.6 : zoom < 15 ? 2.4 : zoom < 17 ? 3.4 : 4.6,
-    markers: zoom < 14.5,
-    markerLabels: zoom >= 6 && zoom < 14.5,
+    markers: zoom < 12.5,
+    markerLabels: zoom >= 5 && zoom < 12.5,
   };
 }

@@ -84,6 +84,16 @@ export interface ChronEntry {
 const SAVE_FORMAT = 'world-sim';
 const STAGE_IDX: Record<string, number> = { INFANT: 0, CHILD: 1, STUDENT: 2, ADULT: 3, RETIRED: 4 };
 
+/** A name without accents, case or the letters ASCII spells otherwise (ð → d, þ → th, æ → ae, ø → o). */
+const FOLD: Record<string, string> = { ð: 'd', đ: 'd', þ: 'th', æ: 'ae', ø: 'o', œ: 'oe', ß: 'ss', ł: 'l', ı: 'i', ħ: 'h' };
+function foldName(x: string): string {
+  return x
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[ðđþæøœßłıħ]/g, (c) => FOLD[c]);
+}
+
 interface GroupFilter {
   /** Needs the registry (includes the dead). */
   registry: boolean;
@@ -450,19 +460,31 @@ export class Sim {
   // Places: names, countries, cities
   // =====================================================================
 
-  /** The town a region belongs to: its own place, else the nearest city, else 'Countryside'. */
+  /**
+   * The town a region belongs to: its own place, else the nearest city, else 'Countryside'. Names
+   * that differ only by accents (Hafnarfjordur, Hafnarfjörður) are one town, shown in its own
+   * spelling (the one with the most accents).
+   */
   label(r: Region): string {
-    if (r.town == null) {
-      let t = r.placeName;
-      if (!t && this.gaz) {
-        const i = this.gaz.nearest(r.placeLng, r.placeLat, 15);
-        if (i >= 0) t = this.gaz.names[i];
+    if (r.town == null || r.townKey == null) {
+      if (r.town == null) {
+        let t = r.placeName;
+        if (!t && this.gaz) {
+          const i = this.gaz.nearest(r.placeLng, r.placeLat, 15);
+          if (i >= 0) t = this.gaz.names[i];
+        }
+        if (!this.gaz && !t) return 'Countryside';
+        r.town = t || 'Countryside';
       }
-      if (!this.gaz && !t) return 'Countryside';
-      r.town = t || 'Countryside';
+      const key = foldName(r.town);
+      r.townKey = key;
+      const had = this.spelling.get(key);
+      const marks = (x: string) => x.normalize('NFD').length - x.length + (/[^\x00-\x7f]/.test(x) ? 1 : 0);
+      if (had == null || marks(r.town) > marks(had)) this.spelling.set(key, r.town);
     }
-    return r.town;
+    return this.spelling.get(r.townKey)!;
   }
+  private spelling = new Map<string, string>();
 
   countryOf(r: Region): number {
     if (r.country == null) {
@@ -1529,8 +1551,37 @@ export class Sim {
         const a = this.regions.get(f.from)!, b = this.regions.get(f.to)!;
         return { from: [a.placeLng, a.placeLat] as [number, number], to: [b.placeLng, b.placeLat] as [number, number], count: w };
       });
-    const msg: RegionsMsg = { type: 'regions', n, ids, lng, lat, pop, state, growth, labels, active, flows };
-    this.post(msg, [ids.buffer, lng.buffer, lat.buffer, pop.buffer, state.buffer, growth.buffer]);
+    // Towns: every grid cell under one town's name (in one country) together, drawn at the town.
+    const tm = new Map<string, { id: number; lng: number; lat: number; pop: number; name: string; best: number }>();
+    for (const r of list) {
+      if (r.residents <= 0) continue;
+      const name = this.label(r);
+      const key = `${name}\u0000${this.countryOf(r)}`;
+      // The cell holding the town's own place point (the biggest one) stands for it.
+      const rank = r.placePop > 0 ? r.placePop + 1e9 : r.residents;
+      const t = tm.get(key);
+      if (!t) tm.set(key, { id: r.id, lng: r.placePop > 0 ? r.placeLng : r.center[0], lat: r.placePop > 0 ? r.placeLat : r.center[1], pop: r.residents, name, best: rank });
+      else {
+        t.pop += r.residents;
+        if (rank > t.best) {
+          t.best = rank;
+          t.id = r.id;
+          t.lng = r.placePop > 0 ? r.placeLng : r.center[0];
+          t.lat = r.placePop > 0 ? r.placeLat : r.center[1];
+        }
+      }
+    }
+    const tl = [...tm.values()];
+    const towns: RegionsMsg['towns'] = {
+      n: tl.length,
+      ids: Int32Array.from(tl, (t) => t.id),
+      lng: Float64Array.from(tl, (t) => t.lng),
+      lat: Float64Array.from(tl, (t) => t.lat),
+      pop: Float32Array.from(tl, (t) => t.pop),
+      names: tl.map((t) => t.name),
+    };
+    const msg: RegionsMsg = { type: 'regions', n, ids, lng, lat, pop, state, growth, labels, active, flows, towns };
+    this.post(msg, [ids.buffer, lng.buffer, lat.buffer, pop.buffer, state.buffer, growth.buffer, towns.ids.buffer, towns.lng.buffer, towns.lat.buffer, towns.pop.buffer]);
   }
 
   // =====================================================================
@@ -2897,6 +2948,19 @@ export class Sim {
       hhs.arrive[i] = h.arriveAt ?? NaN;
       hhs.fromLng[i] = h.fromLng;
       hhs.fromLat[i] = h.fromLat;
+      // A trip being driven on the map: keep its timing, so after a reload it carries on off the
+      // map and ends when the drive would have (rather than at once).
+      if (h.migrating && h.arriveAt == null) {
+        for (const id of h.members) {
+          const q = this.persons.get(id);
+          if (!q?.path) continue;
+          hhs.depart[i] = q.departT;
+          hhs.arrive[i] = q.departT + q.path.total;
+          hhs.fromLng[i] = q.path.pts[0];
+          hhs.fromLat[i] = q.path.pts[1];
+          break;
+        }
+      }
       hhs.why[i] = h.why;
     });
     // What's remembered of every building someone uses: from memory, or from the loaded buildings.
@@ -3010,8 +3074,8 @@ export class Sim {
     if ((s.version ?? 1) >= 2) this.loadPeople(s);
     else this.loadLegacy(s);
     for (const f of s.flows ?? []) this.flows.set(`${f.from}>${f.to}`, f);
-    // Trips off the map carry on; one that was being driven on the map can't be resumed without
-    // its route, so it finishes now.
+    // Trips carry on off the map (one that was being driven on the map, too: its route isn't kept,
+    // but its timing is); only a trip from a save that never kept either finishes now.
     for (const hh of [...this.households.values()]) {
       if (!hh.migrating) continue;
       if (hh.arriveAt != null) {

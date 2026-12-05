@@ -33,6 +33,15 @@ export function initSpawn() {
         last: last || undefined,
       };
     },
+    /** Back to the defaults once people are placed. */
+    clear() {
+      for (const id of ['spawn-first', 'spawn-last', 'spawn-count', 'spawn-age']) {
+        const el = document.getElementById(id) as HTMLInputElement;
+        el.value = '';
+        el.blur();
+      }
+      (document.getElementById('spawn-sex') as HTMLSelectElement).value = '';
+    },
   };
 }
 

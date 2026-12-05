@@ -9,6 +9,8 @@ import citiesUrl from '../data/cities.bin?url';
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 const sim = new Sim((msg, transfer) => ctx.postMessage(msg, transfer ?? []));
+// Debug handle (devtools on the worker), like window.worldSim on the page.
+(ctx as unknown as { sim: Sim }).sim = sim;
 
 function run(m: AnyMsg) {
   try {
