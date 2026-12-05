@@ -159,7 +159,7 @@ export class InterCityGraph implements CostGraph {
 
   nearestNode(lng: number, lat: number, maxM = 20000, ok?: (i: number) => boolean): number {
     if (!this.grid) return -1;
-    return this.grid.nearest(lng, lat, maxM, (i) => [this.lng[i], this.lat[i]], ok);
+    return this.grid.nearest(lng, lat, maxM, ok);
   }
 
   /** Route between two coarse nodes, following each edge's geometry. */

@@ -178,7 +178,7 @@ export class RoadGraph implements CostGraph {
   /** Nearest node in the largest component that pedestrians can reach, or -1. */
   nearestNode(lng: number, lat: number, maxM = 1500): number {
     if (!this.grid) return -1;
-    return this.grid.nearest(lng, lat, maxM, (i) => [this.lng[i], this.lat[i]]);
+    return this.grid.nearest(lng, lat, maxM);
   }
 
   cost(mode: Mode): Float32Array {

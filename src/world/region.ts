@@ -1,12 +1,11 @@
 /**
- * A region: one grid cell of the world.
- * UNLOADED  - known to exist (maybe with an estimated capacity), nobody there, no data.
- * AGGREGATE - population tracked as cohort counts only; detail not in memory.
- * ACTIVE    - buildings, streets and individual people loaded and simulated.
+ * A region: one grid cell of the world (~4.4 km north-south).
+ * UNLOADED  - known to exist (maybe with an estimated capacity), nobody lives there, no data.
+ * AGGREGATE - people live there, but its buildings and streets aren't loaded: they live on dormant.
+ * ACTIVE    - buildings, streets and people loaded; everyone there moves about.
  */
 import type { NameMix } from '../sim/names';
 import type { BBox, RegionState, RoadData } from '../shared/types';
-import { COHORT_SIZE } from '../sim/aggregate';
 
 export interface YearStats {
   births: number;
@@ -16,6 +15,9 @@ export interface YearStats {
 }
 
 export const emptyStats = (): YearStats => ({ births: 0, deaths: 0, inMig: 0, outMig: 0 });
+
+/** Where a region's capacity estimate came from. */
+export const EST = { NONE: 0, CITY: 1, PLACES: 2 } as const;
 
 export class Region {
   state: RegionState = 'UNLOADED';
@@ -31,28 +33,31 @@ export class Region {
   schoolCap = 0;
   /** Capacities measured from real buildings rather than estimated from places. */
   capKnown = false;
+  /** Source of the estimate while capKnown is false. */
+  est: number = EST.NONE;
 
   placeName = '';
   /** Local name pools, looked up on first use. */
   names?: NameMix;
+  /** Town name and country (index into the gazetteer's codes), worked out on first use. */
+  town?: string;
+  country?: number;
   placePop = 0;
   placeLng: number;
   placeLat: number;
 
-  /** Aggregate population: [sex * 21 + 5-year age bin]. Empty while ACTIVE. */
-  cohort = new Int32Array(COHORT_SIZE);
-  /** Aggregate household count. */
-  households = 0;
-
   // ACTIVE bookkeeping
   buildingIds: number[] = [];
   roads: RoadData | null = null;
-  /** Households living in this region's homes (ACTIVE). */
+  /** Households living here (in a building, or awaiting an address while not loaded). */
   occHomes = 0;
-  /** Filled job slots in this region (ACTIVE). */
+  /** Filled job slots in this region's buildings (ACTIVE). */
   occJobs = 0;
-  /** Individuals whose home region this is (refreshed by stats). */
+
+  // Census (refreshed about monthly, and for stats)
   residents = 0;
+  adults = 0;
+  employed = 0;
 
   stats: YearStats = emptyStats();
   lastYear: YearStats = emptyStats();
@@ -61,6 +66,8 @@ export class Region {
   /** Population at the last year boundary. */
   popLastYear = 0;
   everPopulated = false;
+  /** Highest population milestone reported in the chronicle. */
+  milestone = 0;
 
   /** Cached nearest inter-city node and the graph version it belongs to. */
   hub = -1;
@@ -76,6 +83,11 @@ export class Region {
   }
 
   get label() {
-    return this.placeName || `Region ${this.id}`;
+    return this.town || this.placeName || 'Countryside';
+  }
+
+  /** Homes still free (estimated while not loaded). */
+  get vacancy() {
+    return this.homeCap - this.occHomes;
   }
 }

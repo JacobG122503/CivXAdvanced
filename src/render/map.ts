@@ -46,14 +46,10 @@ export function createMap(container: HTMLElement): { map: MLMap; overlay: Mapbox
     zoom: 1.6,
     maxZoom: 20,
     maxPitch: 70,
-    attributionControl: { compact: false },
+    attributionControl: false,
   });
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
   map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
-  // The OSM attribution must show even though the data is drawn by deck.gl, so it rides on a dummy layer.
-  map.on('load', () => {
-    map.addLayer({ id: 'osm-attr', type: 'circle', source: 'osm', paint: { 'circle-radius': 0 } });
-  });
 
   const overlay = new MapboxOverlay({ interleaved: false, layers: [] });
   map.addControl(overlay as unknown as maplibregl.IControl);

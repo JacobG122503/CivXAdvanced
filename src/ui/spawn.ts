@@ -21,13 +21,16 @@ export function initSpawn() {
       return on;
     },
     set,
-    options(): { age?: number; sex?: 'M' | 'F'; count: number } {
+    options(): { age?: number; sex?: 'M' | 'F'; count: number; first?: string; last?: string } {
       const sex = (document.getElementById('spawn-sex') as HTMLSelectElement).value;
       const age = num('spawn-age');
+      const first = num('spawn-first').trim(), last = num('spawn-last').trim();
       return {
         sex: sex === 'M' || sex === 'F' ? sex : undefined,
-        age: age === '' ? undefined : Math.max(0, Math.min(100, Math.round(Number(age)))),
+        age: age === '' || !Number.isFinite(Number(age)) ? undefined : Math.max(0, Math.round(Number(age))),
         count: Math.max(1, Math.round(Number(num('spawn-count')) || 1)),
+        first: first || undefined,
+        last: last || undefined,
       };
     },
   };

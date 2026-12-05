@@ -3,8 +3,9 @@
 An agent-based life simulation on the real Earth. A satellite map loads the real buildings and
 streets of a town from OpenStreetMap, labelled home / workplace / school / leisure. The world starts
 empty: you spawn people, and they live on the real street network. They commute along routes found
-by A\*, grow up, pair off, have children, age and die. When homes and jobs run short they
-migrate along the real inter-city roads to other towns, and the world loads more map as they spread.
+by A\*, grow up, pair off, have children, age and die. When homes and jobs run short they move:
+mostly to towns nearby, along the real roads, but anywhere on Earth if they want to. Everyone who
+ever lived is remembered, with their family tree, life story and whereabouts.
 
 ## Run
 
@@ -16,6 +17,8 @@ npm run dev          # opens the World Sim window with live reload (or ▶ in VS
 npm run build        # typecheck + UI build into dist/ + Electron main into dist-electron/
 npm start            # run the built app without the dev server
 ```
+
+Dev and built runs open the same saved world (both use `http://localhost:5183`).
 
 If `npm install` leaves Electron without its binary (its installer needs Node ≥ 20), run
 `/opt/homebrew/bin/node node_modules/electron/install.js` once.
@@ -35,7 +38,9 @@ shows in the top bar.
   stays still until the start region has loaded. The speed field takes any multiplier (1 = real time):
   click it, type, Enter. `↑`/`↓` in the field, or `+`/`-` on the map, double or halve it; space pauses.
   **Skip** jumps any number of years ahead as fast as the machine allows: life (ageing, births, deaths,
-  pairing, migration) runs on day steps with everyone at home. When it ends, a report shows population
+  pairing, migration) runs on day steps with everyone at home, at about a microsecond and a half per
+  person per simulated year, the same speed from start to end. The bar shows the year reached and the
+  time left. When it ends, a report shows population
   then and now, births, deaths, couples, moves between towns, towns' growth, age groups, popular baby
   names, common family names and notable people. `Esc` or ■ stops a skip early (the report covers the
   years run).
@@ -43,30 +48,86 @@ shows in the top bar.
   Earth boundaries), with regional mixes where they differ (Quebec, Flanders/Wallonia, the Swiss
   language areas, US regions). A family keeps its naming tradition, so children are named in it, and
   languages with gendered family names use them (Kowalski / Kowalska, Jónsson / Jónsdóttir).
-- **Population panel** (bottom right): everyone in the world, this year's births and deaths,
-  households, employment, average age, people moving town, the age mix and population over time.
+- **Population panel** (bottom right): everyone in the world, this year's births and deaths, people
+  moving town, employment, average age, households, everyone who ever lived, generations, countries,
+  the age mix and population over time.
 - **Inspect** is the default: click a person, building or region marker. Clicking empty map shows that
-  region. A person's panel shows their activity, home, job, school and a clickable family tree
-  (grandparents, parents, partner, siblings, children). **Follow** locks the camera on them. A region's
-  panel shows population, capacity, births and deaths, in/out migration, an age pyramid and growth.
-- **Spawn** (`S`, `Esc` to leave): opens count / sex / age options and switches to a target cursor.
-  Each click puts that many people exactly where you clicked. Each gets the nearest free home, a job
+  region. A person's panel shows what they are doing right now and what they do next and when ("Heads
+  home · 4:50 PM · in 2 h 8 min"), today's routine as a timeline, where they were born, their birthday,
+  generation, town, home, work or school, partner, counts (children, grandchildren, descendants,
+  siblings, ancestors, spawned ancestors, towns lived in, moves, years in this town), since when they've
+  lived in their town and why they came, their household and what they live on (wage, partner's wage,
+  savings, pension), their family as clickable names, and their life story (born, moved out,
+  partnered, jobs, children, moves with the reason for each, losses, death). **Kill** (click twice)
+  ends a life on the spot. The
+  dead keep a full panel too. ★ marks people you spawned. **Find** flies to them wherever they are and
+  follows them (their town loads if it isn't loaded); **Follow** locks the camera on them. A region's
+  panel shows its country, population, capacity, births and deaths, in/out migration, its biggest
+  families, an age pyramid and growth; **Town details** opens the whole town. A building's panel lists
+  its residents and workers.
+- **Family tree** (from a person's panel): everyone they descend from, as far back as the world goes,
+  above them (each person's parents right above them, however many ancestors there are); everyone
+  descended from them below, branches packed as tightly as they fit; siblings and partners beside.
+  Every person is linked: children hang from their parents' bar, partners who can't sit side by side
+  are joined by a dashed pink arc, and where two lines of the family meet in one ancestor (cousins
+  marrying), a dashed grey arc leads to where that ancestor is drawn. ★ = spawned, ♥ = favourite, border
+  colour = sex, faded = died. Drag to pan, scroll to zoom (far out, spawned people
+  show as gold blocks). Click anyone to see their full panel; double-click to put them at the centre
+  of the tree (**Back** returns).
+- **Favourites** (♡ in a person's panel; ♥ in the top bar or `F` opens the list): each favourite
+  shows what they're doing and where; click to fly to them and follow. Their news (babies,
+  grandchildren, partners, moves, deaths, 100th birthdays) pops up as it happens, with clickable names.
+  The same list's search box finds anyone who ever lived by name.
+- **World** (top bar or `W`): the big picture in tabs. *Overview*: living, ever lived, born, died,
+  generations, countries, towns, households, couples, average age, age at death, work, school,
+  retirement, people you spawned, population over time (hover for any year), life stages, people per
+  generation, age pyramid. *Places*: every country and town by population; click one for its full
+  view. *Favorites*: how many are alive and remembered, their average age, partners, children,
+  descendants, the towns and countries they live in, their latest news, and all of them with what
+  they're doing.
+  *Records*: oldest living, longest life, most children, most descendants, most moves, farthest move,
+  biggest household. *Names*: biggest families (click one to find everyone with that name), this
+  year's baby names. *Chronicle*: the world's
+  history (first baby, first couple, first death, new generations, the first settlers of each
+  country, population milestones, centenarians, record ages) and your favourites' lives.
+- **A town or a country** (from *Places*, a favourite's town, a region's **Town details**, or any
+  town or country named in these views): people, households, people per household, living alone,
+  average age, work, school, retirement, couples, singles, born here, homes and jobs filled,
+  homelessness, people you spawned; births, deaths and moves in and out this year and last; its whole
+  population history; life stages, generations, age pyramid; where newcomers came from and where
+  leavers went; a country's towns; favourites living there; local records; family names; every
+  household with its members; and everyone who lives there, searchable and sorted by age, name or
+  newest arrival (all clickable). **Show on map** flies there; ← goes back.
+- **Spawn** (`S`, `Esc` to leave): opens first name / last name / count / sex / age options and
+  switches to a target cursor. Names left empty are chosen locally. Each click puts that many people
+  exactly where you clicked; a single person opens in the inspector. Each gets the nearest free home, a job
   or school, and starts their routine from there. A region where you place people is pinned (it
   stays ACTIVE wherever the camera goes); unpin it in the region panel. There is no limit on the count:
   whoever finds no free home within reach sets off at once, over the next hour, for nearby towns with
   room, by road (one route per destination town), and settles there. If everything nearby is full, the
   search widens to every known town at any distance; the set of known towns keeps growing outward as
   people spread.
-- **Towns out of view** keep their population as counts by age and sex, with births, deaths, ageing
-  and moves still running. Zooming in turns them back into individuals with homes, jobs and schools,
-  each placed where the routine has them at that moment (at work at 11 am on a weekday, asleep at
-  night). Names and family ties are created at that point. Anyone homeless later on (after a
-  move-out, a breakup or a building change) does the same within the hour. Homeless people still go
-  to work or school.
+- **Towns out of view** keep every person: the same names, families, homes and jobs, with births,
+  deaths, pairing, ageing and moves still running. Zooming back in puts each of them where their
+  routine has them at that moment (at work at 11 am on a weekday, asleep at night), in the same
+  home as before. Anyone homeless later on (after a move-out, a breakup or a building change) looks
+  for a home within the hour. Homeless people still go to work or school.
+- **Moving.** Every move has a reason. Most often people move to be near family (the old to their
+  grown children, young parents to the grandparents) or for work; also for a home, for city life,
+  to retire, or for a fresh start. Someone who moved for work starts the job they came for; someone
+  who just moved, or has parents or grown children in town, mostly stays put. Most moves are to a
+  town nearby, some elsewhere in the region or country, and now and then abroad, anywhere on Earth
+  (any of the world's ~120,000 towns of 1,000+ people). Work and city life draw people to bigger
+  places, retirement to smaller ones; crossing a border is rarer than staying in the country.
+  Children only move with their family. Nobody teleports: a move that starts on screen and stays
+  within 250 km is driven along the roads; any other takes as long as the real trip (driving at
+  highway speed up to about 900 km, with a night's stop on long drives; flying beyond that, with time
+  for the airports). Travellers show as Driving / Flying to a town, with the time left, and their
+  trip survives a restart.
 - **Fixing the map**: a building's panel has a **Type** menu (Home, Workplace, School, Leisure, Park,
   Other, Remove). The change applies at once (anyone who no longer fits moves out) and is remembered
   for every later load of that place.
-- **Layers** (people, building outlines, streets, inter-city roads, region populations, migration
+- **Layers** (people, building outlines, streets, inter-city roads, town circles, migration
   flows, place labels, colour-by) are remembered between launches. **Migration flows** draws an arc
   for each move between towns: orange end = where people left, green end = where they went, wider =
   more people.
@@ -91,9 +152,11 @@ comes from tile archives read with range requests (a few hundred kB per town); t
 is found in Overture's STAC catalog at run time, and everything is cached per region in IndexedDB.
 `npx tsx scripts/footprints.ts <lon> <lat>` prints the coverage of any place, source by source.
 
-**Loading.** While streets, places or buildings for the regions in view are loading, a progress bar
-with a time estimate covers the map and the clock stands still. The estimate learns from earlier loads.
-In the background, the loader also downloads the regions around everything active, the cells under a
+**Loading.** Only a brand-new world waits for its first town: a progress bar with a time estimate
+(it follows the bar as it fills) covers the map until the start region is in. After that, loading
+never stops the clock or covers the map: a region that is still loading simply fills in when it
+arrives, and people living there carry on meanwhile. A saved world resumes at once. In the
+background, the loader also downloads the regions around everything active, the cells under a
 mid-zoom view and every town within 25 km into the cache, so zooming out or panning to a nearby town
 loads from disk without the loading screen.
 
@@ -105,8 +168,12 @@ npx tsx scripts/headless.ts region.json tile.json [years] [people]
 
 `region.json` is an Overpass response for the start cell, using the query in `src/data/overpass.ts`.
 `tile.json` covers the major roads and places around it. The script prints routing, a day of
-commuting, decades of demographics and spread, a save/load round trip, a dehydrate/rehydrate round
-trip, and one long-distance migration.
+commuting, decades of demographics and spread (towns and countries), the chronicle, a save/load
+round trip, an unload/reload round trip (same people, same homes), one long-distance migration, a
+person's story and family tree, and the world's records.
+
+`WORLDSIM_HIDDEN=1` runs the app without ever showing a window or taking focus (with
+`WORLDSIM_DEBUG_PORT` and `WORLDSIM_USER_DATA`, for automated checks).
 
 ## How it works
 
@@ -118,29 +185,33 @@ trip, and one long-distance migration.
 | Loader worker: cache → Overpass → Overture, one region at a time, regions before tiles | `src/data/loaderWorker.ts` |
 | Street graph (CSR typed arrays, one-way aware, per-mode costs, largest component), stitched across regions by OSM way/node id | `src/world/roadGraph.ts` |
 | Coarse inter-city graph (motorway/trunk/primary, compressed to junctions) | `src/world/interCity.ts` |
-| Regions (UNLOADED / AGGREGATE / ACTIVE), promotion/demotion, place-based capacity estimates, migration candidates, tile frontier | `src/world/region.ts`, `src/world/regionManager.ts` |
+| Regions (UNLOADED / AGGREGATE / ACTIVE), promotion/demotion, place-based and city-based capacity estimates, migration candidates, tile frontier | `src/world/region.ts`, `src/world/regionManager.ts` |
+| The world's cities (GeoNames, 1,000+ people), packed by `scripts/build-cities.mjs`: town and country names, worldwide destinations | `src/world/gazetteer.ts`, `src/data/cities.bin` |
+| Everyone who ever lived: typed columns (names, birth, death, parents, partner, birthplace, generation, descendants, life events) | `src/sim/registry.ts` |
 | A\* (admissible heuristic), route queue with a per-tick budget, LRU route cache | `src/path/` |
 | Sim worker: fixed 1-minute step, analytic movement along timed polylines, day steps while skipping years | `src/sim/sim.ts`, `src/sim/simWorker.ts` |
-| Daily routine, life cycle, migration, aggregate cohorts + hydration/dehydration | `src/sim/schedule.ts`, `lifecycle.ts`, `migration.ts`, `aggregate.ts` |
+| Daily routine, life cycle, migration, families for new or converted worlds | `src/sim/schedule.ts`, `lifecycle.ts`, `migration.ts`, `families.ts` |
 | deck.gl layers from typed arrays, zoom LOD | `src/render/` |
-| UI panels | `src/ui/` |
+| UI panels: inspector, family tree (canvas), favourites and search, world stats and chronicle | `src/ui/` |
 
-**Scale comes from level of detail.** At most `maxActiveRegions` (4) regions hold individual people:
-the regions under a close camera, pinned regions, and the region of a followed person and their
-migration destination. Every other populated region is a cohort of counts (sex × 5-year age bin)
-advanced once a sim year with binomial births, deaths, ageing and migration. Each region's yearly
-update falls on a different day, so the cost is spread evenly. When a region comes into focus,
-its cohort is **hydrated** into families placed in real homes. When it leaves focus, its people are
-**dehydrated** back to counts. Migration between aggregate regions is flows of numbers, so spread
-across a continent costs almost nothing.
+**Scale comes from level of detail.** Every person is kept, everywhere, but only up to
+`maxActiveRegions` (4) regions have detail: the regions under a close camera, pinned regions, and
+the region of a followed person and their migration destination. People there walk, drive and
+follow their day minute by minute, and their life is checked monthly. Everyone else is dormant:
+they keep their home, job and school (remembered by building id even while that building isn't
+loaded) and their life is checked every three months, about 1.6 µs per person-year, so a world of a
+million costs little. When a region comes into focus its people wake up in their homes and
+workplaces; when it leaves, they go dormant again. The registry of everyone who ever lived costs
+about 70 bytes a person, and saves are columns of typed arrays.
 
 **Why people spread.** Nothing scripts growth. Adults who are homeless, unemployed for 6+ months,
 or still living with their parents past their mid-20s are pushed out. A few young adults also move
 for no reason. Destinations pull by free homes, decaying with distance, and pull harder if the
 inter-city network reaches them. A town fills, then overflows into its neighbours, and those
-overflow in turn. Capacity of regions nobody has loaded yet is estimated from OSM place nodes
-(city/town/village population). A region's real building counts replace the estimate once it is
-loaded.
+overflow in turn. Farther moves pick a city by population and distance (the young and the
+childless go further; borders hold most people back). Capacity of regions nobody has loaded yet is
+estimated from OSM place nodes or the city's population. A region's real building counts replace
+the estimate once it is loaded.
 
 **Determinism.** Every random choice goes through a seeded, serializable PRNG (or one derived from
 the seed + person + day). The same seed and actions give the same world, however time is chunked.
@@ -156,10 +227,13 @@ the seed + person + day). The same seed and actions give the same world, however
   graph is never copied.
 - Starting from a few people, filling a whole town takes generations of sim time. Spawn bigger
   groups and skip decades to see migration sooner.
+- Worlds saved before persistent people (format 1) are converted on load: people who were
+  individuals keep their names and families; people who were only counts become new families.
 
 ## Attribution
 
 Map data © OpenStreetMap contributors (ODbL). Buildings and addresses © Overture Maps Foundation and
 its sources (Microsoft, Google, Esri, US DOT National Address Database, OpenAddresses); see
 https://docs.overturemaps.org/attribution/. Imagery © Esri, Maxar, Earthstar Geographics, and the
-GIS User Community. All are shown in the map's attribution bar.
+GIS User Community. City names, positions and
+populations: GeoNames (geonames.org, CC BY 4.0), via the `all-the-cities` package.

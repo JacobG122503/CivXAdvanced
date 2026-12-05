@@ -1,0 +1,500 @@
+/**
+ * The world panel: the big picture, places, favourites, records, names, and the chronicle of it
+ * all; and the full view of any one town or country.
+ */
+import type { PlaceStatsMsg, WorldStatsMsg } from '../shared/messages';
+import { fmt, STAGE_COLORS } from '../render/layers';
+import { chip, esc, parts } from './people';
+
+export interface WorldActions {
+  request(): void;
+  requestPlace(kind: 'town' | 'country', id: number, q: string, limit: number, sort: string): void;
+  selectPerson(id: number): void;
+  selectRegion(id: number): void;
+  flyTo(pos: [number, number]): void;
+  searchPeople(q: string): void;
+}
+
+const TABS = ['Overview', 'Places', 'Favorites', 'Records', 'Names', 'Chronicle'] as const;
+type Tab = (typeof TABS)[number];
+const STAGE_NAMES = ['Babies', 'Children', 'Students', 'Adults', 'Retired'];
+
+const num = (n: number) => Math.round(n).toLocaleString('en-US');
+
+/** "Nice" axis ticks from 0 to max. */
+function ticks(max: number, n = 4): number[] {
+  if (max <= 0) return [0];
+  const raw = max / n;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? raw;
+  const out: number[] = [];
+  for (let v = 0; v <= max + step * 0.001; v += step) out.push(v);
+  if (out[out.length - 1] < max) out.push(out[out.length - 1] + step);
+  return out;
+}
+
+function popChart(h: { year: number; pop: number }[]): string {
+  if (h.length === 1) h = [{ year: h[0].year - 1, pop: 0 }, h[0]];
+  if (h.length < 2) return '<div class="dim">—</div>';
+  const W = 560, H = 170, L = 44, R = 8, T = 10, B = 22;
+  const ys = ticks(Math.max(...h.map((x) => x.pop), 1));
+  const top = ys[ys.length - 1];
+  const x0 = h[0].year, x1 = h[h.length - 1].year;
+  const X = (y: number) => L + ((y - x0) / Math.max(1, x1 - x0)) * (W - L - R);
+  const Y = (v: number) => T + (1 - v / top) * (H - T - B);
+  const pts = h.map((p) => `${X(p.year).toFixed(1)},${Y(p.pop).toFixed(1)}`).join(' ');
+  const grid = ys
+    .map((v) => `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="grid"/><text x="${L - 6}" y="${Y(v) + 3.5}" text-anchor="end">${fmt(v)}</text>`)
+    .join('');
+  const span = x1 - x0;
+  const xt = [x0, Math.round(x0 + span / 2), x1].filter((v, i, a) => a.indexOf(v) === i);
+  const xl = xt.map((y) => `<text x="${X(y)}" y="${H - 6}" text-anchor="middle">${y}</text>`).join('');
+  return `<div class="popchart" data-x0="${x0}" data-x1="${x1}" data-l="${L}" data-r="${R}" data-w="${W}">
+    <svg viewBox="0 0 ${W} ${H}">${grid}${xl}
+      <polygon points="${X(x0)},${Y(0)} ${pts} ${X(x1)},${Y(0)}" class="area"/>
+      <polyline points="${pts}" class="line"/>
+      <line class="cross" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/>
+      <circle class="dotm" r="4" visibility="hidden"/>
+    </svg><div class="ctip" hidden></div></div>`;
+}
+
+/** A long history thinned to what a chart can show (the last point kept). */
+function thin<T>(h: T[], n = 800): T[] {
+  if (h.length <= n) return h;
+  const step = h.length / n;
+  const out: T[] = [];
+  for (let i = 0; i < n; i++) out.push(h[Math.floor(i * step)]);
+  out.push(h[h.length - 1]);
+  return out;
+}
+
+const bars = (rows: { label: string; value: number; extra?: string; attrs?: string }[], total?: number) => {
+  if (!rows.length) return '<div class="dim">—</div>';
+  const max = Math.max(...rows.map((r) => r.value), 1);
+  return `<div class="hbars">${rows
+    .map(
+      (r) => `<div class="hb" ${r.attrs ?? ''}><span class="hl">${r.label}</span><span class="ht"><i style="width:${(r.value / max) * 100}%"></i></span><span class="hv">${num(r.value)}${
+        total ? ` <small>${((r.value / total) * 100).toFixed(r.value / total < 0.1 ? 1 : 0)}%</small>` : ''
+      }${r.extra ?? ''}</span></div>`,
+    )
+    .join('')}</div>`;
+};
+
+export function initWorld(a: WorldActions) {
+  const panel = document.getElementById('world')!;
+  const body = document.getElementById('world-body')!;
+  const tabsEl = document.getElementById('world-tabs')!;
+  const date = document.getElementById('world-date')!;
+  const btn = document.getElementById('world-btn')!;
+  let tab: Tab = (localStorage.getItem('ws.worldTab') as Tab) ?? 'Overview';
+  if (!TABS.includes(tab)) tab = 'Overview';
+  let chronFilter: 'all' | 'big' | 'fav' = 'all';
+  let open = false;
+  let poll = 0;
+  /**
+   * Refreshing: every 2 s, or less often when the answer is slow to work out (a country of
+   * millions), so an open panel never holds the simulation back.
+   */
+  let asked = 0, cost = 0, waiting = false;
+  const ask = () => {
+    if (waiting && performance.now() - asked < 30000) return;
+    waiting = true;
+    asked = performance.now();
+    if (place) a.requestPlace(place.kind, place.id, pq, plimit, psort);
+    else a.request();
+  };
+  const answered = () => {
+    waiting = false;
+    cost = performance.now() - asked;
+    clearTimeout(poll);
+    if (open) poll = window.setTimeout(ask, Math.max(2000, cost * 10));
+  };
+  let last: WorldStatsMsg | null = null;
+  let history: { year: number; pop: number }[] = [];
+  /** The town or country being looked at, if any. */
+  let place: { kind: 'town' | 'country'; id: number } | null = null;
+  let pq = '', plimit = 300, psort = 'age';
+  let lastPlace: PlaceStatsMsg | null = null;
+  const placeTrail: { kind: 'town' | 'country'; id: number }[] = [];
+
+  tabsEl.innerHTML = TABS.map((t) => `<button data-tab="${t}">${t}</button>`).join('');
+  const markTab = () => tabsEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  markTab();
+  tabsEl.onclick = (e) => {
+    const t = (e.target as HTMLElement).closest('[data-tab]') as HTMLElement | null;
+    if (!t) return;
+    tab = t.dataset.tab as Tab;
+    localStorage.setItem('ws.worldTab', tab);
+    if (place) {
+      place = null;
+      placeTrail.length = 0;
+      body.innerHTML = '';
+      refreshNow();
+    }
+    markTab();
+    body.scrollTop = 0;
+    if (last) render(last);
+  };
+
+  body.addEventListener('click', (e) => {
+    const t = (e.target as HTMLElement).closest('[data-person], [data-region], [data-chron], [data-town], [data-country], [data-surname], [data-act], [data-psort]') as HTMLElement | null;
+    if (!t) return;
+    if (t.dataset.person) a.selectPerson(+t.dataset.person);
+    else if (t.dataset.town) openPlace('town', +t.dataset.town);
+    else if (t.dataset.country) openPlace('country', +t.dataset.country);
+    else if (t.dataset.surname) a.searchPeople(t.dataset.surname);
+    else if (t.dataset.region) a.selectRegion(+t.dataset.region);
+    else if (t.dataset.psort) {
+      psort = t.dataset.psort;
+      plimit = 300;
+      body.querySelectorAll('[data-psort]').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.psort === psort));
+      requestPlace();
+    } else if (t.dataset.act === 'back') {
+      placeTrail.pop();
+      const prev = placeTrail.pop();
+      if (prev) openPlace(prev.kind, prev.id);
+      else {
+        place = null;
+        body.innerHTML = '';
+        markTab();
+        refreshNow();
+      }
+    } else if (t.dataset.act === 'fly' && lastPlace) a.flyTo(lastPlace.pos);
+    else if (t.dataset.act === 'inspect' && lastPlace) a.selectRegion(lastPlace.id);
+    else if (t.dataset.act === 'more') {
+      plimit += 500;
+      requestPlace();
+    } else if (t.dataset.chron) {
+      chronFilter = t.dataset.chron as 'all' | 'big' | 'fav';
+      if (last) render(last);
+    }
+  });
+  body.addEventListener('input', (e) => {
+    const t = e.target as HTMLInputElement;
+    if (t.id !== 'place-q') return;
+    clearTimeout(qTimer);
+    qTimer = window.setTimeout(() => {
+      pq = t.value.trim();
+      plimit = 300;
+      requestPlace();
+    }, 220);
+  });
+  let qTimer = 0;
+
+  function refreshNow() {
+    waiting = false;
+    clearTimeout(poll);
+    ask();
+  }
+  function requestPlace() {
+    if (!place) return;
+    waiting = false;
+    clearTimeout(poll);
+    ask();
+  }
+  function openPlace(kind: 'town' | 'country', id: number) {
+    if (!open) set(true);
+    place = { kind, id };
+    placeTrail.push(place);
+    pq = '';
+    plimit = 300;
+    lastPlace = null;
+    body.innerHTML = '<div class="dim" style="padding:20px">…</div>';
+    body.scrollTop = 0;
+    tabsEl.querySelectorAll('button').forEach((b) => b.classList.remove('on'));
+    requestPlace();
+  }
+  // Population chart: crosshair and value under the pointer.
+  body.addEventListener('mousemove', (e) => {
+    const c = (e.target as HTMLElement).closest('.popchart') as HTMLElement | null;
+    body.querySelectorAll('.popchart').forEach((el) => {
+      if (el === c) return;
+      el.querySelector('.cross')?.setAttribute('visibility', 'hidden');
+      el.querySelector('.dotm')?.setAttribute('visibility', 'hidden');
+      (el.querySelector('.ctip') as HTMLElement).hidden = true;
+    });
+    if (!c || history.length < 2) return;
+    const svg = c.querySelector('svg')!;
+    const r = svg.getBoundingClientRect();
+    const W = +c.dataset.w!, L = +c.dataset.l!, R = +c.dataset.r!;
+    const vx = ((e.clientX - r.left) / r.width) * W;
+    const x0 = +c.dataset.x0!, x1 = +c.dataset.x1!;
+    const year = x0 + ((vx - L) / (W - L - R)) * (x1 - x0);
+    let best = history[0];
+    for (const h of history) if (Math.abs(h.year - year) < Math.abs(best.year - year)) best = h;
+    const X = L + ((best.year - x0) / Math.max(1, x1 - x0)) * (W - L - R);
+    const line = c.querySelector('.line') as SVGPolylineElement;
+    const pts = line.getAttribute('points')!.split(' ');
+    const idx = history.indexOf(best);
+    const yv = +pts[idx].split(',')[1];
+    const cross = c.querySelector('.cross')!;
+    cross.setAttribute('x1', String(X));
+    cross.setAttribute('x2', String(X));
+    cross.setAttribute('visibility', 'visible');
+    const dot = c.querySelector('.dotm')!;
+    dot.setAttribute('cx', String(X));
+    dot.setAttribute('cy', String(yv));
+    dot.setAttribute('visibility', 'visible');
+    const tip = c.querySelector('.ctip') as HTMLElement;
+    tip.hidden = false;
+    tip.innerHTML = `<b>${num(best.pop)}</b> <span class="dim">people · ${best.year}</span>`;
+    const px = (X / W) * r.width;
+    tip.style.left = `${Math.min(r.width - 150, Math.max(0, px - 60))}px`;
+    tip.style.top = `${(yv / svg.viewBox.baseVal.height) * r.height - 34}px`;
+  });
+  body.addEventListener('mouseleave', () => {
+    body.querySelectorAll('.popchart .ctip').forEach((t) => ((t as HTMLElement).hidden = true));
+  });
+
+  function overview(s: WorldStatsMsg) {
+    const tile = (v: string, k: string) => `<div class="tile"><b>${v}</b><span>${k}</span></div>`;
+    const total = s.stages.reduce((x, y) => x + y, 0);
+    const rgb = (i: number) => `rgb(${STAGE_COLORS[i][0]},${STAGE_COLORS[i][1]},${STAGE_COLORS[i][2]})`;
+    const stages = total
+      ? `<div class="agebar big">${s.stages.map((n, i) => (n ? `<i style="width:${(n / total) * 100}%;background:${rgb(i)}" title="${STAGE_NAMES[i]} ${num(n)}"></i>` : '')).join('')}</div>
+         <div class="legend">${s.stages.map((n, i) => `<span><i style="background:${rgb(i)}"></i>${STAGE_NAMES[i]} ${fmt(n)}</span>`).join('')}</div>`
+      : '';
+    const max = Math.max(1, ...s.pyramid);
+    const rows: string[] = [];
+    for (let b = 20; b >= 0; b--) {
+      const m = s.pyramid[b], f = s.pyramid[21 + b];
+      if (b > 18 && !m && !f) continue;
+      rows.push(`<div class="m"><div style="width:${(m / max) * 100}%" title="${num(m)}"></div></div><div class="age">${b * 5}${b === 20 ? '+' : ''}</div><div class="f"><div style="width:${(f / max) * 100}%" title="${num(f)}"></div></div>`);
+    }
+    const yrs = s.years < 1 ? `${Math.round(s.years * 365)} days` : s.years < 10 ? s.years.toFixed(1) : num(s.years);
+    return `<div class="tiles four">
+        ${tile(fmt(s.living), 'alive now')}
+        ${tile(fmt(s.ever), 'ever lived')}
+        ${tile(fmt(s.births), 'born')}
+        ${tile(fmt(s.deaths), 'died')}
+        ${tile(yrs, s.years < 1 ? 'since it began' : 'years since it began')}
+        ${tile(String(s.maxGen), s.maxGen === 1 ? 'generation' : 'generations')}
+        ${tile(num(s.nCountries), s.nCountries === 1 ? 'country' : 'countries')}
+        ${tile(fmt(s.nTowns), s.nTowns === 1 ? 'town' : 'towns')}
+        ${tile(fmt(s.households), 'households')}
+        ${tile(s.avgHousehold ? s.avgHousehold.toFixed(1) : '—', 'per household')}
+        ${tile(fmt(s.couples), 'couples')}
+        ${tile(fmt(s.singles), 'single adults')}
+        ${tile(s.living ? s.avgAge.toFixed(1) : '—', 'average age')}
+        ${tile(s.lifeExp ? s.lifeExp.toFixed(1) : '—', 'average age at death')}
+        ${tile(s.living ? `${Math.round(s.employment * 100)}%` : '—', 'adults working')}
+        ${tile(fmt(s.unemployed), 'looking for work')}
+        ${tile(fmt(s.students), 'in school')}
+        ${tile(fmt(s.retired), 'retired')}
+        ${tile(fmt(s.homeless), 'without a home')}
+        ${tile(fmt(s.spawned), 'spawned by you')}
+      </div>
+      <h3>Population</h3>${popChart(s.history)}
+      <h3>Life stages</h3>${stages}
+      <div class="cols">
+        <section><h3>Living, by generation</h3>${bars(s.gens.map((g) => ({ label: g.gen === 1 ? 'Founders' : `Gen ${g.gen}`, value: g.count })), s.living)}</section>
+        <section><h3>Ages ♂ / ♀</h3><div class="pyramid">${rows.join('')}</div></section>
+      </div>`;
+  }
+
+  function places(s: WorldStatsMsg) {
+    return `<div class="cols">
+        <section><h3>${num(s.nCountries)} ${s.nCountries === 1 ? 'country' : 'countries'}</h3>${bars(s.countries.map((c) => ({ label: `<a class="link">${esc(c.name)}</a>`, value: c.count, attrs: `data-country="${c.id}"` })), s.living)}</section>
+        <section><h3>${num(s.nTowns)} ${s.nTowns === 1 ? 'town' : 'towns'}</h3>${bars(
+          s.towns.map((t) => ({ label: `<a class="link">${esc(t.name)}</a>${t.country ? ` <small class="dim">${esc(t.country)}</small>` : ''}`, value: t.count, attrs: `data-town="${t.id}"` })),
+        )}</section>
+      </div>`;
+  }
+
+  function records(s: WorldStatsMsg) {
+    if (!s.records.length) return '<div class="dim">—</div>';
+    return `<div class="records">${s.records
+      .map((r) => `<div class="rec"><span class="rl">${esc(r.label)}</span><span class="rv">${esc(r.value)}</span><span class="rp">${r.ref ? chip(r.ref) : ''}</span></div>`)
+      .join('')}</div>`;
+  }
+
+  function names(s: WorldStatsMsg) {
+    const list = (xs: { name: string; count: number }[]) => bars(xs.map((x) => ({ label: esc(x.name), value: x.count })));
+    return `<div class="cols">
+        <section><h3>Biggest families</h3>${bars(s.surnames.map((x) => ({ label: `<a class="link">${esc(x.name)}</a>`, value: x.count, attrs: `data-surname="${esc(x.name)}"` })))}</section>
+        <section><h3>Baby girls this year</h3>${list(s.girls)}<h3 style="margin-top:12px">Baby boys this year</h3>${list(s.boys)}</section>
+      </div>`;
+  }
+
+  function chronicle(s: WorldStatsMsg) {
+    const items = chronFilter === 'fav' ? s.chronicle.filter((c) => c.fav) : chronFilter === 'big' ? s.chronicle.filter((c) => c.big) : s.chronicle;
+    const seg = (k: string, label: string) => `<button data-chron="${k}" class="${chronFilter === k ? 'on' : ''}">${label}</button>`;
+    return `<div class="seg chron-seg">${seg('all', 'Everything')}${seg('big', 'Milestones')}${seg('fav', '♥ Favorites')}</div>
+      <ol class="chron">${items.map((c) => `<li class="${c.fav ? 'fav' : ''} ${c.big ? 'big' : ''}"><span class="date">${esc(c.date)}</span><span>${parts(c.parts)}</span></li>`).join('') || '<li class="dim">—</li>'}</ol>`;
+  }
+
+  function favorites(s: WorldStatsMsg) {
+    const f = s.favs;
+    if (!f.alive && !f.dead) return '<div class="dim" style="padding:12px 2px">No favorites yet. Tap ♡ on anyone to follow their life here.</div>';
+    const tile = (v: string, k: string) => `<div class="tile"><b>${v}</b><span>${k}</span></div>`;
+    const rows = f.list
+      .map((e) => `<div class="frow ${e.alive ? '' : 'gone'}">${chip(e)}<span class="dim">${esc(e.alive ? e.doing : e.note ?? '')}</span><span class="dim">${esc(e.where)}</span></div>`)
+      .join('');
+    return `<div class="tiles four">
+        ${tile(fmt(f.alive), 'favorites alive')}
+        ${tile(fmt(f.dead), 'remembered')}
+        ${tile(f.alive ? f.avgAge.toFixed(1) : '—', 'average age')}
+        ${tile(fmt(f.couples), 'with a partner')}
+        ${tile(fmt(f.kids), 'children')}
+        ${tile(f.livingDescendants === f.descendants ? fmt(f.descendants) : `${fmt(f.livingDescendants)}<small>/${fmt(f.descendants)}</small>`, 'descendants alive')}
+        ${tile(fmt(f.towns.length), f.towns.length === 1 ? 'town' : 'towns')}
+        ${tile(fmt(f.countries), f.countries === 1 ? 'country' : 'countries')}
+      </div>
+      <div class="cols">
+        <section><h3>Where they live</h3>${bars(f.towns.map((t) => ({ label: `<a class="link">${esc(t.name)}</a>${t.country ? ` <small class="dim">${esc(t.country)}</small>` : ''}`, value: t.count, attrs: `data-town="${t.id}"` })))}</section>
+        <section><h3>Their news</h3><ol class="chron">${f.news.map((c) => `<li><span class="date">${esc(c.date)}</span><span>${parts(c.parts)}</span></li>`).join('') || '<li class="dim">—</li>'}</ol></section>
+      </div>
+      <h3>Everyone</h3><div class="flist">${rows}</div>`;
+  }
+
+  function render(s: WorldStatsMsg) {
+    last = s;
+    if (place) return;
+    history = s.history;
+    date.textContent = s.date.replace(/,.*$/, '');
+    const keep = body.scrollTop;
+    body.innerHTML =
+      tab === 'Overview' ? overview(s) : tab === 'Places' ? places(s) : tab === 'Favorites' ? favorites(s) : tab === 'Records' ? records(s) : tab === 'Names' ? names(s) : chronicle(s);
+    body.scrollTop = keep;
+  }
+
+  /** The full view of a town or country. The search box stays put while the rest refreshes. */
+  function renderPlace(p: PlaceStatsMsg) {
+    if (!place || p.kind !== place.kind || p.id !== place.id) return;
+    lastPlace = p;
+    history = p.history.length > 800 ? thin(p.history) : p.history;
+    date.textContent = p.date.replace(/,.*$/, '');
+    if (!body.querySelector('#place-content')) {
+      body.innerHTML = `<div class="place-head">
+          <button data-act="back" title="Back">←</button>
+          <div class="ph-title"><h2 id="place-name"></h2><div id="place-sub" class="dim"></div></div>
+          <div class="ph-btns"><button data-act="fly">Show on map</button>${p.kind === 'town' ? '<button data-act="inspect">Inspect</button>' : ''}</div>
+        </div>
+        <div id="place-content"></div>
+        <h3>People <span id="place-count" class="dim"></span></h3>
+        <div class="place-ctl"><input id="place-q" placeholder="Search names" autocomplete="off" spellcheck="false" />
+          <div class="seg">${[['age', 'Oldest'], ['young', 'Youngest'], ['name', 'Name'], ['newest', 'Newest']].map(([k, l]) => `<button data-psort="${k}" class="${psort === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        </div>
+        <div id="place-people"></div>`;
+    }
+    const keep = body.scrollTop;
+    body.querySelector('#place-name')!.textContent = p.name;
+    body.querySelector('#place-sub')!.innerHTML =
+      p.kind === 'town'
+        ? `Town${p.country ? ` in <a class="link" data-country="${p.countryId}">${esc(p.country)}</a>` : ''}${p.regions > 1 ? ` · ${p.regions} areas` : ''}`
+        : `Country · ${num(p.towns.length)} ${p.towns.length === 1 ? 'town' : 'towns'} with people`;
+    body.querySelector('#place-content')!.innerHTML = placeBody(p);
+    body.querySelector('#place-count')!.textContent = `${num(p.peopleTotal)}${pq ? ' found' : ''}`;
+    body.querySelector('#place-people')!.innerHTML =
+      p.people
+        .map((x) => `<div class="pprow">${chip(x)}<span class="dim">${esc(x.role)}</span><span class="dim">${x.years ? `${x.years} yr${x.years === 1 ? '' : 's'} here` : 'new'}</span></div>`)
+        .join('') + (p.peopleTotal > p.people.length ? `<button class="more" data-act="more">Show more (${num(p.peopleTotal - p.people.length)} left)</button>` : '');
+    body.scrollTop = keep;
+  }
+
+  function placeBody(p: PlaceStatsMsg) {
+    const tile = (v: string, k: string) => `<div class="tile"><b>${v}</b><span>${k}</span></div>`;
+    const total = p.stages.reduce((x, y) => x + y, 0);
+    const rgb = (i: number) => `rgb(${STAGE_COLORS[i][0]},${STAGE_COLORS[i][1]},${STAGE_COLORS[i][2]})`;
+    const stages = total
+      ? `<div class="agebar big">${p.stages.map((n, i) => (n ? `<i style="width:${(n / total) * 100}%;background:${rgb(i)}" title="${STAGE_NAMES[i]} ${num(n)}"></i>` : '')).join('')}</div>
+         <div class="legend">${p.stages.map((n, i) => `<span><i style="background:${rgb(i)}"></i>${STAGE_NAMES[i]} ${fmt(n)}</span>`).join('')}</div>`
+      : '';
+    const max = Math.max(1, ...p.pyramid);
+    const rows: string[] = [];
+    for (let b = 20; b >= 0; b--) {
+      const m = p.pyramid[b], f = p.pyramid[21 + b];
+      if (b > 18 && !m && !f) continue;
+      rows.push(`<div class="m"><div style="width:${(m / max) * 100}%" title="${num(m)}"></div></div><div class="age">${b * 5}${b === 20 ? '+' : ''}</div><div class="f"><div style="width:${(f / max) * 100}%" title="${num(f)}"></div></div>`);
+    }
+    const yr = (y: PlaceStatsMsg['year']) => `<td>${num(y.births)}</td><td>${num(y.deaths)}</td><td>${num(y.inMig)}</td><td>${num(y.outMig)}</td>`;
+    const where = (xs: { name: string; count: number; id: number }[]) =>
+      bars(xs.map((x) => ({ label: `<a class="link">${esc(x.name)}</a>`, value: x.count, attrs: p.kind === 'town' ? `data-town="${x.id}"` : `data-country="${x.id}"` })));
+    const fams = p.families
+      .filter((f) => f.size > 1)
+      .slice(0, 60)
+      .map((f) => `<div class="famrow"><b>${f.size}</b>${chip(f.lead)}<span class="fm">${f.members.map((m) => chip(m)).join('')}${f.size - 1 > f.members.length ? ` <small class="dim">+${f.size - 1 - f.members.length}</small>` : ''}</span></div>`)
+      .join('');
+    return `<div class="tiles four">
+        ${tile(fmt(p.living), 'people')}
+        ${tile(fmt(p.households), 'households')}
+        ${tile(p.avgHousehold ? p.avgHousehold.toFixed(1) : '—', 'per household')}
+        ${tile(fmt(p.alone), 'living alone')}
+        ${tile(p.living ? p.avgAge.toFixed(1) : '—', 'average age')}
+        ${tile(p.living ? `${Math.round(p.employment * 100)}%` : '—', 'adults working')}
+        ${tile(fmt(p.unemployed), 'looking for work')}
+        ${tile(fmt(p.students), 'in school')}
+        ${tile(fmt(p.retired), 'retired')}
+        ${tile(fmt(p.couples), 'couples')}
+        ${tile(fmt(p.singles), 'single adults')}
+        ${tile(fmt(p.bornHere), 'born here')}
+        ${tile(p.homes.cap ? `${fmt(p.homes.used)}<small>/${fmt(p.homes.cap)}</small>` : fmt(p.homes.used), 'homes lived in')}
+        ${tile(p.jobs.cap ? `${fmt(p.jobs.used)}<small>/${fmt(p.jobs.cap)}</small>` : fmt(p.jobs.used), 'jobs filled')}
+        ${tile(fmt(p.homeless), 'without a home')}
+        ${tile(fmt(p.spawned), 'spawned by you')}
+      </div>
+      <table class="ytable"><tr><th></th><th>Born</th><th>Died</th><th>Moved in</th><th>Moved out</th></tr>
+        <tr><th>This year</th>${yr(p.year)}</tr><tr><th>Last year</th>${yr(p.lastYear)}</tr></table>
+      <h3>Population</h3>${popChart(history)}
+      <h3>Life stages</h3>${stages}
+      <div class="cols">
+        <section><h3>Living, by generation</h3>${bars(p.gens.map((g) => ({ label: g.gen === 1 ? 'Founders' : `Gen ${g.gen}`, value: g.count })), p.living)}</section>
+        <section><h3>Ages ♂ / ♀</h3><div class="pyramid">${rows.join('')}</div></section>
+      </div>
+      ${p.kind === 'country' ? `<h3>Towns</h3>${bars(p.towns.map((t) => ({ label: `<a class="link">${esc(t.name)}</a>`, value: t.count, attrs: `data-town="${t.id}"` })), p.living)}` : ''}
+      <div class="cols">
+        <section><h3>Came from</h3>${where(p.cameFrom)}</section>
+        <section><h3>Left for</h3>${where(p.leftFor)}</section>
+      </div>
+      ${p.favorites.length ? `<h3>♥ Favorites here</h3><div class="chips-wrap">${p.favorites.map((r) => chip(r)).join('')}</div>` : ''}
+      ${p.records.length ? `<h3>Records</h3><div class="records">${p.records.map((r) => `<div class="rec"><span class="rl">${esc(r.label)}</span><span class="rv">${esc(r.value)}</span><span class="rp">${r.ref ? chip(r.ref) : ''}</span></div>`).join('')}</div>` : ''}
+      <div class="cols">
+        <section><h3>Family names</h3>${bars(p.surnames.map((x) => ({ label: `<a class="link">${esc(x.name)}</a>`, value: x.count, attrs: `data-surname="${esc(x.name)}"` })), p.living)}</section>
+        <section><h3>Households</h3><div class="fams">${fams || '<div class="dim">—</div>'}</div></section>
+      </div>`;
+  }
+
+  function set(v: boolean) {
+    open = v;
+    panel.classList.toggle('hidden', !v);
+    btn.classList.toggle('on', v);
+    document.body.classList.toggle('worlding', v);
+    clearTimeout(poll);
+    waiting = false;
+    if (!v) {
+      place = null;
+      placeTrail.length = 0;
+      body.innerHTML = '';
+      markTab();
+    }
+    if (v && !place) {
+      ask();
+    }
+  }
+  btn.onclick = () => set(!open);
+  document.getElementById('world-close')!.onclick = () => set(false);
+  window.addEventListener('keydown', (e) => {
+    if ((e.target as HTMLElement).closest('input, select, textarea') || e.metaKey || e.ctrlKey) return;
+    if (e.key === 'w') set(!open);
+  });
+
+  return {
+    update(s: WorldStatsMsg) {
+      if (!open) return;
+      // Long histories are thinned to what the chart can show.
+      if (s.history.length > 800) s = { ...s, history: thin(s.history) };
+      if (!place) answered();
+      render(s);
+    },
+    place(p: PlaceStatsMsg) {
+      if (!open) return;
+      if (place && p.kind === place.kind && p.id === place.id) answered();
+      renderPlace(p);
+    },
+    openPlace,
+    get isOpen() {
+      return open;
+    },
+    close: () => set(false),
+  };
+}

@@ -23,8 +23,40 @@
         <span class="dim">yr</span>
         <button id="skip-btn">Skip</button>
       </div>
-      <div id="loading" class="loading"></div>
+      <div class="topbtns">
+        <button id="world-btn" title="W">World</button>
+        <button id="people-btn" title="F">♥ <span id="fav-count"></span></button>
+      </div>
     </header>
+
+    <div id="people" class="glass hidden">
+      <input id="people-q" type="search" placeholder="Find anyone" autocomplete="off" spellcheck="false" />
+      <div class="people-scroll">
+        <div id="people-results"></div>
+        <h3 class="sub-h">♥ Favorites</h3>
+        <div id="fav-list"></div>
+      </div>
+    </div>
+
+    <section id="world" class="glass hidden">
+      <div class="world-head"><h2>World <span id="world-date" class="dim"></span></h2><button class="close" id="world-close">×</button></div>
+      <div id="world-tabs" class="seg tabs"></div>
+      <div id="world-body"></div>
+    </section>
+
+    <section id="treeview" class="glass hidden">
+      <div class="tree-head">
+        <div><h2 id="tree-title"></h2><div id="tree-sub" class="dim"></div></div>
+        <div class="tree-btns">
+          <span class="tree-legend"><i class="star">★</i> spawned <i class="heart">♥</i> favorite <i class="sw f"></i><i class="sw m"></i> faded = died</span>
+          <button id="tree-back" hidden>Back</button>
+          <button id="tree-root">Center</button>
+          <button id="tree-fit">Fit all</button>
+          <button class="close" id="tree-close">×</button>
+        </div>
+      </div>
+      <div class="tree-canvas"><canvas></canvas><div id="tree-tip" hidden></div></div>
+    </section>
 
     <aside id="tools" class="dock left">
       <button class="handle">‹</button>
@@ -32,12 +64,14 @@
         <section>
           <button id="spawn-btn" class="tool" title="S">Spawn</button>
           <div id="spawn-opts" class="dropdown hidden">
+            <div class="row"><label>First</label><input id="spawn-first" type="text" placeholder="Random" spellcheck="false" /></div>
+            <div class="row"><label>Last</label><input id="spawn-last" type="text" placeholder="Random" spellcheck="false" /></div>
             <div class="row"><label>Count</label><input id="spawn-count" type="number" min="1" value="1" /></div>
             <div class="row">
               <label>Sex</label>
               <select id="spawn-sex"><option value="">Random</option><option value="F">Female</option><option value="M">Male</option></select>
             </div>
-            <div class="row"><label>Age</label><input id="spawn-age" type="number" min="0" max="100" placeholder="18–45" /></div>
+            <div class="row"><label>Age</label><input id="spawn-age" type="number" min="0" placeholder="18–45" /></div>
           </div>
         </section>
 
@@ -48,7 +82,7 @@
           <label class="check"><input type="checkbox" id="t-outlines" /> Building outlines</label>
           <label class="check"><input type="checkbox" id="t-roads" checked /> Streets</label>
           <label class="check"><input type="checkbox" id="t-intercity" checked /> Inter-city roads</label>
-          <label class="check"><input type="checkbox" id="t-markers" checked /> Region populations</label>
+          <label class="check"><input type="checkbox" id="t-markers" checked /> Town circles</label>
           <label class="check"><input type="checkbox" id="t-flows" checked /> Migration flows</label>
           <label class="check"><input type="checkbox" id="t-labels" checked /> Place labels</label>
           <div class="row">

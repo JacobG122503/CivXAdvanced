@@ -1,11 +1,19 @@
 /**
  * Uniform lat/lng bucket grid: nearest-point queries with expanding rings.
  * Used for road nodes (snapping) and for buildings of each role (job/school/home search).
+ * Each cell keeps its points' coordinates beside their ids, so a search reads no other data.
  */
-import { fastDist } from '../shared/geo';
+
+const D2R = Math.PI / 180;
+
+interface Cell {
+  ids: number[];
+  xs: number[];
+  ys: number[];
+}
 
 export class GridIndex {
-  private cells = new Map<number, number[]>();
+  private cells = new Map<number, Cell>();
   private kx: number;
   /** Cell extent of everything ever inserted, so searches stop at the edge of the data. */
   private x0 = Infinity;
@@ -14,10 +22,13 @@ export class GridIndex {
   private y1 = -Infinity;
   /** Entries held. With few of them, a plain scan beats walking rings of empty cells. */
   private count = 0;
+  /** Scratch for the k best of a search. */
+  private bestD = new Float64Array(16);
+  private bestId: number[] = [];
 
   /** cellDeg: bucket size in degrees; lat0: latitude used to scale longitudes. */
   constructor(private cellDeg: number, lat0: number) {
-    this.kx = Math.cos((lat0 * Math.PI) / 180);
+    this.kx = Math.cos(lat0 * D2R);
   }
 
   private key(ix: number, iy: number) {
@@ -37,32 +48,39 @@ export class GridIndex {
     if (iy < this.y0) this.y0 = iy;
     if (iy > this.y1) this.y1 = iy;
     const k = this.key(ix, iy);
-    let arr = this.cells.get(k);
-    if (!arr) this.cells.set(k, (arr = []));
-    arr.push(id);
+    let c = this.cells.get(k);
+    if (!c) this.cells.set(k, (c = { ids: [], xs: [], ys: [] }));
+    c.ids.push(id);
+    c.xs.push(lng);
+    c.ys.push(lat);
     this.count++;
   }
 
   remove(id: number, lng: number, lat: number) {
     const k = this.key(this.ixOf(lng), this.iyOf(lat));
-    const arr = this.cells.get(k);
-    if (!arr) return;
-    const i = arr.indexOf(id);
+    const c = this.cells.get(k);
+    if (!c) return;
+    const i = c.ids.indexOf(id);
     if (i >= 0) {
-      arr[i] = arr[arr.length - 1];
-      arr.pop();
+      const last = c.ids.length - 1;
+      c.ids[i] = c.ids[last];
+      c.xs[i] = c.xs[last];
+      c.ys[i] = c.ys[last];
+      c.ids.pop();
+      c.xs.pop();
+      c.ys.pop();
       this.count--;
     }
-    if (!arr.length) this.cells.delete(k);
+    if (!c.ids.length) this.cells.delete(k);
   }
 
   /** Visit the occupied cells on ring r around (cx, cy): only its perimeter, clipped to the data. */
-  private ring(cx: number, cy: number, r: number, visit: (arr: number[]) => void) {
+  private ring(cx: number, cy: number, r: number, visit: (c: Cell) => void) {
     const xa = cx - r, xb = cx + r, ya = cy - r, yb = cy + r;
     if (xa > this.x1 || xb < this.x0 || ya > this.y1 || yb < this.y0) return;
     const cell = (ix: number, iy: number) => {
-      const arr = this.cells.get(this.key(ix, iy));
-      if (arr) visit(arr);
+      const c = this.cells.get(this.key(ix, iy));
+      if (c) visit(c);
     };
     if (r === 0) return cell(cx, cy);
     const lo = Math.max(xa, this.x0), hi = Math.min(xb, this.x1);
@@ -79,89 +97,61 @@ export class GridIndex {
   }
 
   get size() {
-    let n = 0;
-    for (const a of this.cells.values()) n += a.length;
-    return n;
+    return this.count;
+  }
+
+  /** Nearest id within maxM metres that passes `ok`, or -1. */
+  nearest(lng: number, lat: number, maxM: number, ok?: (id: number) => boolean): number {
+    const [id] = this.kNearest(lng, lat, maxM, 1, ok);
+    return id ?? -1;
   }
 
   /**
-   * Nearest id within maxM metres that passes `ok`. pos(id) gives coordinates.
-   * Rings expand until the ring's inner distance exceeds the best match.
+   * Up to k nearest ids within maxM that pass `ok`, closest first. Rings expand until the ring's
+   * inner distance exceeds the k-th best match.
    */
-  nearest(
-    lng: number, lat: number, maxM: number,
-    pos: (id: number) => [number, number],
-    ok?: (id: number) => boolean,
-  ): number {
-    const cx = this.ixOf(lng), cy = this.iyOf(lat);
-    const cellM = this.cellDeg * 110540;
-    const maxRing = Math.ceil(maxM / cellM) + 1;
-    let best = -1, bestD = maxM;
-    if (!this.cells.size) return best;
+  kNearest(lng: number, lat: number, maxM: number, k: number, ok?: (id: number) => boolean): number[] {
+    if (!this.count || k <= 0) return [];
+    if (this.bestD.length < k) this.bestD = new Float64Array(k * 2);
+    const bd = this.bestD, bi = this.bestId;
+    let n = 0;
+    // Squared metres on a local flat projection.
+    const mx = Math.cos(lat * D2R) * 111320, my = 110540;
+    const max2 = maxM * maxM;
+    const consider = (c: Cell) => {
+      const ids = c.ids, xs = c.xs, ys = c.ys;
+      for (let j = 0; j < ids.length; j++) {
+        const dx = (xs[j] - lng) * mx, dy = (ys[j] - lat) * my;
+        const d = dx * dx + dy * dy;
+        if (d > max2 || (n === k && d >= bd[k - 1])) continue;
+        const id = ids[j];
+        if (ok && !ok(id)) continue;
+        // Insert into the sorted k best.
+        let i = n < k ? n++ : k - 1;
+        while (i > 0 && bd[i - 1] > d) {
+          bd[i] = bd[i - 1];
+          bi[i] = bi[i - 1];
+          i--;
+        }
+        bd[i] = d;
+        bi[i] = id;
+      }
+    };
     if (this.count <= 64) {
-      for (const arr of this.cells.values())
-        for (const id of arr) {
-          const p = pos(id);
-          const d = fastDist(lng, lat, p[0], p[1]);
-          if (d < bestD && (!ok || ok(id))) {
-            bestD = d;
-            best = id;
-          }
+      for (const c of this.cells.values()) consider(c);
+    } else {
+      const cx = this.ixOf(lng), cy = this.iyOf(lat);
+      const cellM = this.cellDeg * 110540;
+      const maxRing = Math.ceil(maxM / cellM) + 1;
+      for (let r = 0; r <= maxRing; r++) {
+        if (n === k && r > 0) {
+          const inner = (r - 1) * cellM;
+          if (inner * inner > bd[k - 1]) break;
         }
-      return best;
+        this.ring(cx, cy, r, consider);
+        if (this.covers(cx, cy, r)) break;
+      }
     }
-    for (let r = 0; r <= maxRing; r++) {
-      if (r > 0 && (r - 1) * cellM > bestD) break;
-      this.ring(cx, cy, r, (arr) => {
-        for (const id of arr) {
-          const p = pos(id);
-          const d = fastDist(lng, lat, p[0], p[1]);
-          if (d < bestD && (!ok || ok(id))) {
-            bestD = d;
-            best = id;
-          }
-        }
-      });
-      if (this.covers(cx, cy, r)) break;
-    }
-    return best;
-  }
-
-  /** Up to k nearest ids within maxM that pass `ok`, closest first. */
-  kNearest(
-    lng: number, lat: number, maxM: number, k: number,
-    pos: (id: number) => [number, number],
-    ok?: (id: number) => boolean,
-  ): number[] {
-    const cx = this.ixOf(lng), cy = this.iyOf(lat);
-    const cellM = this.cellDeg * 110540;
-    const maxRing = Math.ceil(maxM / cellM) + 1;
-    const found: { id: number; d: number }[] = [];
-    if (!this.cells.size) return [];
-    if (this.count <= 64) {
-      for (const arr of this.cells.values())
-        for (const id of arr) {
-          const p = pos(id);
-          const d = fastDist(lng, lat, p[0], p[1]);
-          if (d <= maxM && (!ok || ok(id))) found.push({ id, d });
-        }
-      found.sort((a, b) => a.d - b.d);
-      return found.slice(0, k).map((f) => f.id);
-    }
-    for (let r = 0; r <= maxRing; r++) {
-      if (found.length >= k && (r - 1) * cellM > found[found.length - 1].d) break;
-      this.ring(cx, cy, r, (arr) => {
-        for (const id of arr) {
-          const p = pos(id);
-          const d = fastDist(lng, lat, p[0], p[1]);
-          if (d > maxM || (ok && !ok(id))) continue;
-          found.push({ id, d });
-        }
-      });
-      found.sort((a, b) => a.d - b.d);
-      if (found.length > k * 3) found.length = k * 3;
-      if (this.covers(cx, cy, r)) break;
-    }
-    return found.slice(0, k).map((f) => f.id);
+    return bi.slice(0, n);
   }
 }

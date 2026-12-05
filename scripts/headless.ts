@@ -5,10 +5,11 @@
  * tile.json:   an Overpass response for the major roads + places around it.
  */
 import { readFileSync } from 'fs';
+import { serialize } from 'v8';
 import { CONFIG } from '../src/config';
 import { parseRegion, parseTile } from '../src/data/parse';
 import { Grid } from '../src/shared/geo';
-import { cohortPop } from '../src/sim/aggregate';
+import { Gazetteer } from '../src/world/gazetteer';
 import { Sim } from '../src/sim/sim';
 import { DAY, YEAR_DAYS } from '../src/sim/clock';
 import { MODE } from '../src/world/roadGraph';
@@ -35,6 +36,10 @@ const center = ((): [number, number] => {
   return [lngs[lngs.length >> 1], lats[lats.length >> 1]];
 })();
 sim.newWorld(center);
+{
+  const b = readFileSync(new URL('../src/data/cities.bin', import.meta.url));
+  sim.setGazetteer(new Gazetteer(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)));
+}
 
 const grid = new Grid(CONFIG.regionSizeDeg);
 const rid = grid.idOf(center[0], center[1]);
@@ -86,54 +91,81 @@ t = performance.now();
 for (let y = 1; y <= years; y++) {
   sim.advance(YEAR_DAYS * DAY);
   if (y % 10 === 0 || y === years) {
-    let agg = 0, aggPop = 0;
-    for (const q of sim.regions.all()) {
-      const n = cohortPop(q.cohort);
-      if (n > 0) {
-        agg++;
-        aggPop += n;
+    sim.census(false);
+    let towns = 0;
+    const countries = new Set<number>();
+    for (const q of sim.regions.all())
+      if (q.residents > 0) {
+        towns++;
+        countries.add(sim.countryOf(q));
       }
-    }
     const today = sim.clock.day;
     const adults = sim.alive.filter((p) => p.lifeStage === 'ADULT');
     const avgAge = sim.alive.reduce((s, p) => s + p.ageYears(today), 0) / Math.max(1, sim.alive.length);
     console.log(
-      `year ${sim.clock.year}: individuals ${sim.alive.length} (homes used ${r.occHomes}/${r.homeCap}, employed ${adults.filter((p) => p.workId != null).length}/${adults.length}, avg age ${avgAge.toFixed(1)}), ` +
-        `aggregate regions ${agg} with ${aggPop}, flows ${sim.flows.size}, births/deaths last yr ${sim.lastYearBirths}/${sim.lastYearDeaths}, graveyard ${sim.graveyard.size}, ${(performance.now() - t).toFixed(0)} ms`,
+      `year ${sim.clock.year}: living ${sim.alive.length} (awake ${sim.awake.length}, here ${r.residents}, homes ${r.occHomes}/${r.homeCap}, employed ${adults.filter((p) => p.workId != null || p.workPending).length}/${adults.length}, avg age ${avgAge.toFixed(1)}), ` +
+        `${towns} towns in ${countries.size} countries, births/deaths last yr ${sim.lastYearBirths}/${sim.lastYearDeaths}, ever ${sim.reg.count}, gen ${sim.maxGen}, ${(performance.now() - t).toFixed(0)} ms`,
     );
   }
 }
+for (const e of sim.chronicle.slice(-12)) console.log('  chronicle:', e.parts.map((x) => (typeof x === 'number' ? sim.reg.name(x) : x)).join(''));
 
 // Save / load round trip.
-const saved = JSON.parse(JSON.stringify(sim.save()));
-const sim2 = new Sim(() => {});
-sim2.load(saved);
-console.log(`save: ${(JSON.stringify(saved).length / 1e6).toFixed(2)} MB, reloaded ${sim2.alive.length} people, ${sim2.regions.size} regions`);
+{
+  t = performance.now();
+  const saved = sim.save();
+  const bytes = serialize(saved).length;
+  const sim2 = new Sim(() => {});
+  sim2.load(structuredClone(saved));
+  const same = sim.alive.every((p) => sim2.persons.get(p.id)?.name === p.name);
+  console.log(`save: ${(bytes / 1e6).toFixed(2)} MB, reloaded ${sim2.alive.length} people (same names: ${same}), registry ${sim2.reg.count}, ${(performance.now() - t).toFixed(0)} ms`);
+}
 
-// Dehydrate + rehydrate the start region: the count must survive the round trip.
+// Unload and reload the start town: the same people come back to the same homes.
 {
   sim.endSkip();
-  const before = sim.alive.filter((p) => p.regionId === rid && p.state !== 'MIGRATING').length;
+  const mine = sim.alive.filter((p) => p.regionId === rid && p.state !== 'MIGRATING');
+  const homes = new Map(mine.map((p) => [p.id, p.homeId]));
   r.pinned = false;
   sim.deactivateRegion(r);
-  const cohort = cohortPop(r.cohort);
+  const dormant = sim.alive.filter((p) => p.regionId === rid).length;
   r.lastWanted = performance.now();
   sim.onRegionData(parseRegion(regionJson.elements, rid, bbox).sim);
-  const after = sim.alive.filter((p) => p.regionId === rid).length;
-  const homeless = sim.alive.filter((p) => p.regionId === rid && p.homeId == null).length;
-  const pairs = sim.alive.filter((p) => p.regionId === rid && p.partnerId != null).length;
-  console.log(`dehydrate ${before} -> cohort ${cohort} -> hydrate ${after} (homeless ${homeless}, partnered ${pairs})`);
+  const back = sim.alive.filter((p) => p.regionId === rid);
+  const sameHome = back.filter((p) => homes.get(p.id) === p.homeId).length;
+  const states = new Map<string, number>();
+  for (const p of back) states.set(p.state, (states.get(p.state) ?? 0) + 1);
+  console.log(`unload ${mine.length} -> dormant ${dormant} -> reload ${back.length} (same home ${sameHome}, awake ${back.filter((p) => p.aslot >= 0).length}) ${JSON.stringify(Object.fromEntries(states))}`);
 }
 
 // A long-distance migration in movement mode follows the inter-city roads.
 {
-  const p = sim.alive.find((q) => q.lifeStage === 'ADULT' && q.homeId != null)!;
-  const far = [...sim.regions.all()].filter((q) => q.homeCap > 500 && q.id !== rid).sort((a, b) => b.homeCap - a.homeCap)[0];
+  const p = sim.alive.find((q) => q.lifeStage === 'ADULT' && q.homeId != null && q.aslot >= 0)!;
+  const far = [...sim.regions.all()].filter((q) => q.homeCap > 500 && q.id !== rid && q.vacancy > 10).sort((a, b) => b.homeCap - a.homeCap)[0];
   const { beginMigration } = await import('../src/sim/migration');
   const { movingUnit } = await import('../src/sim/lifecycle');
-  beginMigration(sim, movingUnit(sim, p), far);
-  const path = p.path!;
-  console.log(`migration to ${far.label}: ${path.cum.length} points, ${(path.dist / 1000).toFixed(1)} km, ${(path.total / 3600).toFixed(2)} h by road; straight line ${(Math.hypot((far.placeLng - p.x) * 68, (far.placeLat - p.y) * 111)).toFixed(1)} km`);
-  sim.advance(path.total + 120);
-  console.log(`  arrived: still an individual? ${sim.persons.has(p.id)}; ${far.label} cohort now ${cohortPop(far.cohort)}`);
+  if (p && far) {
+    beginMigration(sim, movingUnit(sim, p), far);
+    const path = p.path;
+    if (path) {
+      console.log(`migration to ${sim.label(far)}: ${path.cum.length} points, ${(path.dist / 1000).toFixed(1)} km, ${(path.total / 3600).toFixed(2)} h by road`);
+      sim.advance(path.total + 120);
+    } else console.log(`migration to ${sim.label(far)}: arrived directly`);
+    console.log(`  arrived: living in ${sim.where(p.regionId)}, housed ${p.housed}, awake ${p.aslot >= 0}`);
+  }
+}
+
+// A person's story and family tree.
+{
+  const p = [...sim.alive].sort((a, b) => sim.reg.gen[b.id] - sim.reg.gen[a.id])[0];
+  if (p) {
+    const info = sim.personInfo(p.id)!;
+    console.log(`person: ${info.name}, ${info.age}, gen ${info.gen}, ${info.doing}; next: ${info.next?.text} at ${info.next?.at}; ancestors ${info.counts.ancestors} (founders ${info.counts.founders})`);
+    for (const l of info.story) console.log(`  ${l.date}: ${l.text}${l.refs?.length ? ' ' + l.refs.map((x) => x.name).join(', ') : ''}`);
+    const tree = sim.familyTree(p.id)!;
+    console.log(`  tree: ${tree.nodes.length} people`);
+  }
+  const w = sim.worldStats();
+  console.log(`world: ${w.living} living, ${w.ever} ever, ${w.nTowns} towns, ${w.nCountries} countries (${w.countries.map((c) => `${c.name} ${c.count}`).join(', ')})`);
+  for (const rec of w.records) console.log(`  ${rec.label}: ${rec.ref?.name ?? ''} ${rec.value}`);
 }

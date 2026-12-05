@@ -2,11 +2,8 @@
  * What happened during a year skip: counters kept while it runs, and the before/after report
  * shown when it ends.
  */
-import { addCohortStages, cohortPop, regionPop } from './aggregate';
-import { fastDist } from '../shared/geo';
 import type { Sim } from './sim';
 import type { SkipSummaryMsg } from '../shared/messages';
-import { STAGES } from '../shared/types';
 
 export interface Tally {
   births: number;
@@ -35,36 +32,21 @@ interface Snapshot {
 }
 
 function snapshot(sim: Sim): Snapshot {
-  const today = sim.clock.day;
-  let ageSum = 0, adults = 0, employed = 0, world = sim.alive.length;
-  const stages = [0, 0, 0, 0, 0];
-  for (const p of sim.alive) {
-    ageSum += p.ageYears(today);
-    stages[STAGES.indexOf(p.lifeStage)]++;
-    if (p.lifeStage === 'ADULT') {
-      adults++;
-      if (p.workId != null) employed++;
-    }
-  }
-  sim.countResidents();
+  sim.census(false);
+  const c = sim.cen;
   const towns = new Map<number, number>();
-  let households = sim.households.size;
-  for (const r of sim.regions.all()) {
-    world += cohortPop(r.cohort);
-    ageSum += addCohortStages(r.cohort, stages);
-    if (r.state !== 'ACTIVE') households += r.households;
-    const n = regionPop(r);
-    if (n > 0) towns.set(r.id, n);
-  }
+  for (const r of sim.regions.all()) if (r.residents > 0) towns.set(r.id, r.residents);
+  let households = 0;
+  for (const hh of sim.households.values()) if (hh.members.size) households++;
   return {
     date: sim.clock.format(),
-    day: today,
-    world,
-    individuals: sim.alive.length,
+    day: sim.clock.day,
+    world: c.n,
+    individuals: c.n,
     households,
-    avgAge: world ? ageSum / world : 0,
-    employment: adults ? employed / adults : 0,
-    stages: stages.map(Math.round),
+    avgAge: c.n ? c.ageSum / c.n : 0,
+    employment: c.adults ? c.employed / c.adults : 0,
+    stages: c.stages.slice(),
     towns,
   };
 }
@@ -84,29 +66,18 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
   const after = snapshot(sim);
   const b = t.before;
   const today = sim.clock.day;
-  // Every grid cell is reported under its own place name, or the nearest town's within 20 km.
-  const named = [...sim.regions.all()].filter((r) => r.placeName);
+  // Every grid cell is reported under its town's name (with the country when it's abroad).
   const labels = new Map<number, string>();
   const label = (id: number) => {
     let l = labels.get(id);
-    if (l) return l;
-    const r = sim.regions.get(id);
-    l = r?.placeName || '';
-    if (r && !l) {
-      let best = 20000;
-      const [x, y] = r.center;
-      for (const q of named) {
-        const d = fastDist(x, y, q.placeLng, q.placeLat);
-        if (d < best) {
-          best = d;
-          l = q.placeName;
-        }
-      }
+    if (l == null) {
+      const r = sim.regions.get(id);
+      l = r ? sim.label(r) : 'Countryside';
+      labels.set(id, l);
     }
-    l ||= 'Countryside';
-    labels.set(id, l);
     return l;
   };
+  const where = (id: number) => sim.where(id);
 
   // Towns: biggest now, with their change.
   const byTown = new Map<string, { before: number; after: number }>();
@@ -130,7 +101,8 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
   for (const p of sim.alive) {
     const age = p.ageYears(today);
     if (!oldest || age > oldest.age) oldest = { name: p.name, age };
-    if (p.childIds.length && (!mostKids || p.childIds.length > mostKids.count)) mostKids = { name: p.name, count: p.childIds.length };
+    const kids = sim.reg.nKids[p.id];
+    if (kids && (!mostKids || kids > mostKids.count)) mostKids = { name: p.name, count: kids };
     surnames.set(p.last, (surnames.get(p.last) ?? 0) + 1);
   }
   let biggest: { name: string; size: number } | null = null;
@@ -144,8 +116,8 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
   const flowsByTown = new Map<string, number>();
   for (const [k, count] of t.flows) {
     const [from, to] = k.split('>').map(Number);
-    const a = label(from), z = label(to);
-    if (a === z) continue;
+    if (label(from) === label(to)) continue;
+    const a = where(from), z = where(to);
     const key = `${a}\u0000${z}`;
     flowsByTown.set(key, (flowsByTown.get(key) ?? 0) + count);
   }

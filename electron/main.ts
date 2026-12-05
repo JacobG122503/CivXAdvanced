@@ -17,6 +17,9 @@ const DEV_URL = process.env.WORLDSIM_DEV_URL || null;
 if (process.env.WORLDSIM_DEBUG_PORT) app.commandLine.appendSwitch('remote-debugging-port', process.env.WORLDSIM_DEBUG_PORT);
 // Optional: WORLDSIM_USER_DATA runs against another data folder (saved world, OSM cache), e.g. for testing.
 if (process.env.WORLDSIM_USER_DATA) app.setPath('userData', process.env.WORLDSIM_USER_DATA);
+// Optional: WORLDSIM_HIDDEN=1 runs without ever showing a window, taking focus or a Dock icon
+// (for automated checks while someone else is using the machine).
+const HIDDEN = process.env.WORLDSIM_HIDDEN === '1';
 
 let mainWindow: BrowserWindow | null = null;
 let staticUrl: Promise<string> | null = null;
@@ -30,9 +33,14 @@ const MIME: Record<string, string> = {
   '.png': 'image/png',
   '.wasm': 'application/wasm',
   '.map': 'application/json',
+  '.bin': 'application/octet-stream',
 };
 
-/** Serve dist/ on a random local port (built mode only). */
+/**
+ * Serve dist/ (built mode only) at the dev server's address, so built and dev runs share one origin
+ * and with it the saved world, layer choices and building corrections (browser storage is per origin).
+ */
+const PORT = 5183;
 function serveDist(): Promise<string> {
   staticUrl ??= new Promise((resolve, reject) => {
     const root = path.join(app.getAppPath(), 'dist');
@@ -51,10 +59,21 @@ function serveDist(): Promise<string> {
       res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream' });
       fs.createReadStream(file).pipe(res);
     });
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      resolve(`http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}/`);
+    const home = `http://localhost:${PORT}/`;
+    server.once('error', async (err: NodeJS.ErrnoException) => {
+      if (err.code !== 'EADDRINUSE') return reject(err);
+      // The dev server already runs there: use it (same origin, same saved world).
+      try {
+        if ((await (await fetch(home)).text()).includes('<title>World Sim</title>')) return resolve(home);
+      } catch {
+        /* something else holds the port */
+      }
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        resolve(`http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}/`);
+      });
     });
+    server.listen(PORT, 'localhost', () => resolve(home));
   });
   return staticUrl;
 }
@@ -129,11 +148,12 @@ async function createWindow() {
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 16 },
     show: false,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false },
+    focusable: !HIDDEN,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, backgroundThrottling: !HIDDEN },
   });
   mainWindow = win;
-  if (state.maximized) win.maximize();
-  win.once('ready-to-show', () => win.show());
+  if (state.maximized && !HIDDEN) win.maximize();
+  if (!HIDDEN) win.once('ready-to-show', () => win.show());
   // Save the world before the window goes away (Cmd+Q included); give up after a few seconds.
   let saved = false;
   win.on('close', (e) => {
@@ -171,12 +191,14 @@ async function createWindow() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => {
-    if (!mainWindow) return;
+    if (!mainWindow || HIDDEN) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
   });
   app.setName('World Sim');
+  if (HIDDEN && process.platform === 'darwin') app.dock?.hide();
   app.whenReady().then(async () => {
+    if (HIDDEN && process.platform === 'darwin') app.setActivationPolicy('accessory');
     buildMenu();
     try {
       await createWindow();
@@ -186,6 +208,7 @@ else {
     }
   });
   app.on('activate', () => {
+    if (HIDDEN) return;
     if (BrowserWindow.getAllWindows().length === 0 && app.isReady()) void createWindow().catch(() => app.quit());
   });
   app.on('window-all-closed', () => app.quit());

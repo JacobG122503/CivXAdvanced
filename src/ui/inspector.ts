@@ -1,10 +1,11 @@
 /**
- * The right-hand inspector: a person (with a clickable family tree), a region (population,
- * capacity, age pyramid, growth, migration) or a building (roles, capacity, residents).
+ * The right-hand inspector: a person (what they're doing, what's next, their day, family and life
+ * story), a region (population, capacity, age pyramid, growth, migration) or a building.
  */
 import { KIND_NAMES } from '../shared/types';
 import type { BuildingInfo, PersonInfo, PersonRef, RegionInfo } from '../shared/messages';
 import { KIND_COLORS, fmt } from '../render/layers';
+import { chip, dayBar, esc, inMinutes, parts, stateColor } from './people';
 
 export type Selection =
   | { kind: 'person'; id: number }
@@ -17,6 +18,13 @@ export interface InspectorActions {
   selectRegion(id: number): void;
   selectBuilding(id: number): void;
   follow(id: number | null): void;
+  /** Follow someone and fly to where they are. */
+  find(id: number, pos: [number, number] | null): void;
+  favorite(id: number, on: boolean): void;
+  tree(id: number): void;
+  kill(id: number): void;
+  /** The full view of a region's town. */
+  place(regionId: number): void;
   pin(id: number, pinned: boolean): void;
   flyTo(pos: [number, number], zoom?: number): void;
   close(): void;
@@ -24,13 +32,7 @@ export interface InspectorActions {
   setKind(id: number, kind: number): void;
 }
 
-const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-const STATE_TEXT: Record<string, string> = {
-  AT_HOME: 'At home', COMMUTING: 'Travelling', AT_WORK: 'At work', AT_SCHOOL: 'At school',
-  AT_LEISURE: 'Out (leisure)', SLEEPING: 'Asleep', MIGRATING: 'Migrating', DEAD: 'Dead',
-};
-const STAGE_TEXT: Record<string, string> = { INFANT: 'Infant', CHILD: 'Child', STUDENT: 'Student', ADULT: 'Adult', RETIRED: 'Retired' };
+const STAGE_TEXT: Record<string, string> = { INFANT: 'Baby', CHILD: 'Child', STUDENT: 'Student', ADULT: 'Adult', RETIRED: 'Retired' };
 
 export function sparkline(values: number[], w = 280, h = 46): string {
   if (values.length < 2) return '';
@@ -42,24 +44,62 @@ export function sparkline(values: number[], w = 280, h = 46): string {
     <text x="${w - 2}" y="10" text-anchor="end" fill="#8d9bb3" font-size="9">${fmt(max)}</text></svg>`;
 }
 
+const yearOf = (date: string) => date.slice(date.lastIndexOf(' ') + 1);
+
 export function initInspector(a: InspectorActions) {
   const dock = document.getElementById('inspector')!;
   const el = document.getElementById('inspector-body')!;
   let followed: number | null = null;
+  let shown: PersonInfo | null = null;
+  /** Which person sections are folded away, remembered. */
+  const folded = new Set<string>(JSON.parse(localStorage.getItem('ws.folded') ?? '[]'));
 
   el.addEventListener('click', (e) => {
     const t = (e.target as HTMLElement).closest('[data-action], [data-person], [data-building], [data-region]') as HTMLElement | null;
     if (!t) return;
     if (t.dataset.person) a.selectPerson(+t.dataset.person);
-    else if (t.dataset.building) a.selectBuilding(+t.dataset.building);
-    else if (t.dataset.region) a.selectRegion(+t.dataset.region);
+    else if (t.dataset.building) {
+      if (+t.dataset.building) a.selectBuilding(+t.dataset.building);
+    } else if (t.dataset.region) a.selectRegion(+t.dataset.region);
     else if (t.dataset.action === 'close') a.close();
     else if (t.dataset.action === 'follow') {
       const id = +t.dataset.id!;
       followed = followed === id ? null : id;
       a.follow(followed);
-      t.textContent = followed === id ? 'Stop following' : 'Follow';
+      t.textContent = followed === id ? 'Unfollow' : 'Follow';
       t.classList.toggle('on', followed === id);
+    } else if (t.dataset.action === 'find') {
+      followed = +t.dataset.id!;
+      a.find(followed, shown?.id === followed ? shown.pos : null);
+      el.querySelector('[data-action="follow"]')?.classList.add('on');
+    } else if (t.dataset.action === 'fav') {
+      const on = t.dataset.on !== '1';
+      a.favorite(+t.dataset.id!, on);
+      t.dataset.on = on ? '1' : '0';
+      t.classList.toggle('on', on);
+      t.textContent = on ? '♥' : '♡';
+    } else if (t.dataset.action === 'tree') a.tree(+t.dataset.id!);
+    else if (t.dataset.action === 'place') a.place(+t.dataset.id!);
+    else if (t.dataset.action === 'kill') {
+      // Two clicks: the first asks.
+      if (t.dataset.armed === '1') a.kill(+t.dataset.id!);
+      else {
+        t.dataset.armed = '1';
+        t.textContent = 'Sure?';
+        t.classList.add('armed');
+        setTimeout(() => {
+          t.dataset.armed = '0';
+          t.textContent = 'Kill';
+          t.classList.remove('armed');
+        }, 3000);
+      }
+    }
+    else if (t.dataset.action === 'fold') {
+      const k = t.dataset.key!;
+      if (folded.has(k)) folded.delete(k);
+      else folded.add(k);
+      localStorage.setItem('ws.folded', JSON.stringify([...folded]));
+      t.parentElement!.classList.toggle('folded', folded.has(k));
     } else if (t.dataset.action === 'pin') a.pin(+t.dataset.id!, t.dataset.pinned !== '1');
     else if (t.dataset.action === 'fly') a.flyTo(JSON.parse(t.dataset.pos!), t.dataset.zoom ? +t.dataset.zoom : undefined);
   });
@@ -68,38 +108,87 @@ export function initInspector(a: InspectorActions) {
     if (t.dataset.kind) a.setKind(+t.dataset.kind, +t.value);
   });
 
-  const chip = (r: PersonRef) =>
-    `<span class="person-chip ${r.alive ? '' : 'gone'}" data-person="${r.id}" title="${esc(r.note ?? '')}">${esc(r.name)}${r.age != null ? ` <small>${r.age}</small>` : ''}${r.alive ? '' : ' †'}</span>`;
-  const gen = (label: string, list: PersonRef[]) => (list.length ? `<div class="gen"><b>${label}</b>${list.map(chip).join('')}</div>` : '');
-  const bLink = (b?: { id: number; label: string }) => (b ? `<a class="link" data-building="${b.id}">${esc(b.label)}</a>` : '—');
+  const bLink = (b?: { id: number; label: string }) => (b ? (b.id ? `<a class="link" data-building="${b.id}">${esc(b.label)}</a>` : esc(b.label)) : '—');
+  const chips = (list: PersonRef[]) => list.map((r) => chip(r)).join('');
+  const gen = (label: string, list: PersonRef[]) => (list.length ? `<div class="gen"><b>${label}</b><div>${chips(list)}</div></div>` : '');
+  const section = (key: string, title: string, body: string) =>
+    body ? `<section class="fold ${folded.has(key) ? 'folded' : ''}"><h3 data-action="fold" data-key="${key}">${title}</h3><div class="fold-body">${body}</div></section>` : '';
+  const tile = (v: string | number, k: string) => `<div class="tile"><b>${typeof v === 'number' ? fmt(v) : v}</b><span>${k}</span></div>`;
 
   function person(p: PersonInfo) {
-    const head = `<div class="insp-head"><div><h2>${esc(p.name)} ${p.sex === 'F' ? '♀' : '♂'}</h2>
-      <div class="sub">${p.alive ? `${p.age} years · ${STAGE_TEXT[p.stage!] ?? ''}` : `Died aged ${p.age}, ${esc(p.died)}`}</div></div>
-      <button class="close" data-action="close">×</button></div>`;
-    const life = p.alive
-      ? `<dl class="kv">
-          <dt>Doing</dt><dd>${STATE_TEXT[p.state!] ?? p.state}${p.destination ? ` → ${esc(p.destination)}` : ''}${p.eta ? ` <span class="dead">(${p.eta})</span>` : ''}</dd>
-          <dt>Born</dt><dd>${esc(p.born)}</dd>
-          <dt>Lives in</dt><dd>${p.region ? `<a class="link" data-region="${p.region.id}">${esc(p.region.label)}</a>` : '—'}</dd>
-          <dt>Home</dt><dd>${p.home ? bLink(p.home) : '<span style="color:var(--warn)">homeless</span>'}</dd>
-          <dt>Work</dt><dd>${p.stage === 'ADULT' ? (p.work ? bLink(p.work) : '<span style="color:var(--warn)">unemployed</span>') : p.stage === 'RETIRED' ? 'retired' : '—'}</dd>
-          <dt>School</dt><dd>${p.school ? bLink(p.school) : '—'}</dd>
-        </dl>
-        <div class="btns">
-          <button data-action="follow" data-id="${p.id}" class="${followed === p.id ? 'on' : ''}">${followed === p.id ? 'Stop following' : 'Follow'}</button>
-          ${p.pos ? `<button data-action="fly" data-pos="${JSON.stringify(p.pos)}" data-zoom="17">Find</button>` : ''}
-        </div>`
-      : `<dl class="kv"><dt>Born</dt><dd>${esc(p.born)}</dd><dt>Died</dt><dd>${esc(p.died)}</dd></dl>`;
-    const self = `<div class="gen"><b>${p.alive ? 'Self' : 'Self'}</b><span class="person-chip self">${esc(p.name)}</span>${p.partner ? ` ⚭ ${chip(p.partner)}` : ''}</div>`;
-    const tree = `<h3 style="margin-top:12px">Family</h3><div class="tree">
-      ${gen('Grandparents', p.grandparents)}${gen('Parents', p.parents)}${self}${gen('Siblings', p.siblings)}${gen('Children', p.children)}
-      ${p.household.length ? `<div class="gen"><b>Lives with</b>${p.household.map(chip).join('')}</div>` : ''}
-    </div>`;
-    el.innerHTML = head + life + tree;
+    shown = p;
+    const keepScroll = el.dataset.id === String(p.id) ? el.scrollTop : 0;
+    el.dataset.id = String(p.id);
+    const sub = p.alive
+      ? `${p.age} ${p.age === 1 ? 'year' : 'years'} · ${STAGE_TEXT[p.stage!] ?? ''} · Gen ${p.gen}`
+      : `${yearOf(p.born)}–${yearOf(p.died!)} · aged ${p.age} · Gen ${p.gen}`;
+    const head = `<div class="insp-head person-head ${p.sex === 'F' ? 'f' : 'm'}">
+        <div><h2>${p.spawned ? '<i class="star" title="Spawned">★</i>' : ''}${esc(p.name)} <span class="sex">${p.sex === 'F' ? '♀' : '♂'}</span></h2><div class="sub">${sub}</div></div>
+        <div class="head-btns"><button class="fav ${p.favorite ? 'on' : ''}" data-action="fav" data-id="${p.id}" data-on="${p.favorite ? 1 : 0}" title="Favorite">${p.favorite ? '♥' : '♡'}</button><button class="close" data-action="close">×</button></div>
+      </div>`;
+
+    let now = '';
+    if (p.alive) {
+      const moving = p.state === 'MIGRATING';
+      const dot = `<i class="dot" style="background:${stateColor(p.state ?? 'AT_HOME')}"></i>`;
+      const doing = `<div class="doing">${dot}<span>${esc(p.doing ?? '')}</span></div>`;
+      const travel = p.destination ? `<div class="next"><span class="dim">${moving ? 'To' : 'Heading to'}</span> ${esc(p.destination)}${p.eta ? ` <span class="dim">· ${esc(p.eta)}</span>` : ''}</div>` : '';
+      const next = p.next ? `<div class="next"><span class="dim">Next</span> ${esc(p.next.text)} <span class="dim">· ${esc(p.next.at)} · in ${inMinutes(p.next.inMin)}</span></div>` : '';
+      now = `<div class="now">${doing}${travel}${next}${p.day && p.nowMin != null ? dayBar(p.day, p.nowMin) : ''}</div>`;
+    }
+    const btns = `<div class="btns">
+        ${p.alive ? `<button data-action="find" data-id="${p.id}">Find</button><button data-action="follow" data-id="${p.id}" class="${followed === p.id ? 'on' : ''}">${followed === p.id ? 'Unfollow' : 'Follow'}</button>` : ''}
+        <button data-action="tree" data-id="${p.id}">Family tree</button>
+        ${p.alive ? `<button class="kill" data-action="kill" data-id="${p.id}">Kill</button>` : ''}
+      </div>`;
+
+    const today = p.birthdayIn != null && p.birthdayIn >= 365 && p.ageDays > 0;
+    const birthday = p.birthdayIn == null ? '' : today ? 'Today' : `in ${p.birthdayIn} ${p.birthdayIn === 1 ? 'day' : 'days'}`;
+    const facts = `<dl class="kv">
+        <dt>Born</dt><dd>${esc(p.born)}${p.bornIn ? `<div class="dim">${esc(p.bornIn)}</div>` : ''}</dd>
+        ${p.alive ? `<dt>Birthday</dt><dd>${birthday} <span class="dim">(${today ? `${p.age} today` : `turns ${p.age + 1}`})</span></dd>` : `<dt>Died</dt><dd>${esc(p.died)}${p.diedIn ? `<div class="dim">${esc(p.diedIn)}</div>` : ''}</dd>`}
+        ${p.alive ? `<dt>Lives in</dt><dd>${p.region ? `<a class="link" data-region="${p.region.id}">${esc(p.where ?? p.region.label)}</a>` : esc(p.where ?? '—')}${p.settled ? `<div class="dim">${parts(p.settled)}</div>` : ''}</dd>` : ''}
+        ${p.alive && p.stage !== 'INFANT' && p.stage !== 'CHILD' ? `<dt>Household</dt><dd>${p.household.length ? `${p.household.length + 1} people` : 'Lives alone'}${p.income ? ` <span class="dim">· ${esc(p.income)}</span>` : ''}</dd>` : ''}
+        ${p.alive ? `<dt>Home</dt><dd>${p.homeless ? '<span class="warn">No home</span>' : bLink(p.home)}</dd>` : ''}
+        ${p.alive && (p.work || p.stage === 'ADULT') ? `<dt>Work</dt><dd>${p.work ? bLink(p.work) : '<span class="warn">Looking for work</span>'}</dd>` : ''}
+        ${p.alive && p.stage === 'RETIRED' && !p.work ? '<dt>Work</dt><dd>Retired</dd>' : ''}
+        ${p.alive && p.school ? `<dt>School</dt><dd>${bLink(p.school)}</dd>` : ''}
+        ${p.partner ? `<dt>Partner</dt><dd>${chip(p.partner)}${p.partnerSince ? ` <span class="dim">since ${esc(yearOf(p.partnerSince))}</span>` : ''}</dd>` : ''}
+        ${p.latePartner ? `<dt>Late partner</dt><dd>${chip(p.latePartner)}</dd>` : ''}
+      </dl>`;
+
+    const c = p.counts;
+    const tiles = `<div class="tiles">
+        ${tile(c.kids, c.kids === 1 ? 'child' : 'children')}
+        ${tile(c.grandkids, c.grandkids === 1 ? 'grandchild' : 'grandchildren')}
+        ${tile(c.livingDesc === c.desc ? fmt(c.desc) : `${fmt(c.livingDesc)}<small>/${fmt(c.desc)}</small>`, c.livingDesc === c.desc ? 'descendants' : 'descendants alive')}
+        ${tile(c.siblings, c.siblings === 1 ? 'sibling' : 'siblings')}
+        ${tile(c.ancestors, 'known ancestors')}
+        ${tile(c.founders, c.founders === 1 ? 'spawned ancestor' : 'spawned ancestors')}
+        ${tile(c.towns, c.towns === 1 ? 'town lived in' : 'towns lived in')}
+        ${tile(c.moves, c.moves === 1 ? 'move' : 'moves')}
+        ${tile(c.yearsHere, c.yearsHere === 1 ? (p.alive ? 'year in this town' : 'year in last town') : p.alive ? 'years in this town' : 'years in last town')}
+      </div>`;
+
+    const family = `<div class="tree">
+        ${gen('Grandparents', p.grandparents)}${gen('Parents', p.parents)}${gen('Siblings', p.siblings)}${gen('Children', p.children)}
+        ${p.alive && p.household.length ? gen('Lives with', p.household) : ''}
+      </div>`;
+    const anyFamily = p.grandparents.length + p.parents.length + p.siblings.length + p.children.length + (p.alive ? p.household.length : 0) > 0;
+
+    const story = p.story.length
+      ? `<ol class="story">${p.story
+          .map((s) => `<li><span class="date">${esc(s.date)}</span><span>${esc(s.text)}${s.refs?.length ? ` ${chips(s.refs)}` : ''}</span></li>`)
+          .join('')}</ol>`
+      : '';
+
+    el.innerHTML = head + now + btns + facts + tiles + section('family', 'Family', anyFamily ? family : '') + section('story', 'Life story', story);
+    el.scrollTop = keepScroll;
   }
 
   function region(r: RegionInfo) {
+    shown = null;
+    el.dataset.id = '';
     const max = Math.max(1, ...r.pyramid);
     const rows: string[] = [];
     for (let b = 20; b >= 0; b--) {
@@ -109,19 +198,20 @@ export function initInspector(a: InspectorActions) {
     }
     const homesPct = r.homeCap ? Math.min(100, (r.occHomes / r.homeCap) * 100) : 0;
     const flows = (list: { label: string; count: number }[]) => list.map((f) => `${esc(f.label)} <b>${f.count}</b>`).join(', ') || '—';
-    const stateText = r.loading ? 'Loading' : r.state === 'ACTIVE' ? 'Active' : r.state === 'AGGREGATE' ? 'Aggregate' : 'Unloaded';
-    el.innerHTML = `<div class="insp-head"><div><h2>${esc(r.label)}</h2><div class="sub">${stateText}</div></div><button class="close" data-action="close">×</button></div>
+    el.innerHTML = `<div class="insp-head"><div><h2>${esc(r.label)}</h2><div class="sub">${esc(r.country)}${r.loading ? `${r.country ? ' · ' : ''}Loading` : ''}</div></div><button class="close" data-action="close">×</button></div>
       <dl class="kv">
         <dt>Population</dt><dd><b>${fmt(r.pop)}</b> in ${fmt(r.households)} households</dd>
-        <dt>Homes</dt><dd>${fmt(r.occHomes)} / ${fmt(r.homeCap)} ${r.capKnown ? '' : '<span class="dead">(estimated)</span>'}<div class="bar"><div style="width:${homesPct}%"></div></div></dd>
+        <dt>Homes</dt><dd>${fmt(r.occHomes)} / ${fmt(r.homeCap)}${r.capKnown ? '' : ' <span class="dim">(est.)</span>'}<div class="bar"><div style="width:${homesPct}%"></div></div></dd>
         <dt>Jobs</dt><dd>${r.state === 'ACTIVE' ? `${fmt(r.occJobs)} / ` : ''}${fmt(r.jobCap)}</dd>
         <dt>School seats</dt><dd>${fmt(r.schoolCap)}</dd>
         <dt>This year</dt><dd>+${r.stats.births} born, −${r.stats.deaths} died, +${r.stats.inMig} in, −${r.stats.outMig} out</dd>
         <dt>Last year</dt><dd>+${r.lastYear.births} born, −${r.lastYear.deaths} died, +${r.lastYear.inMig} in, −${r.lastYear.outMig} out</dd>
         <dt>Came from</dt><dd class="flows-list">${flows(r.inflows)}</dd>
         <dt>Left for</dt><dd class="flows-list">${flows(r.outflows)}</dd>
+        ${r.surnames.length ? `<dt>Families</dt><dd class="flows-list">${r.surnames.map((s) => `${esc(s.name)} <b>${s.count}</b>`).join(', ')}</dd>` : ''}
       </dl>
       <div class="btns">
+        <button data-action="place" data-id="${r.id}" class="primary">Town details</button>
         <button data-action="pin" data-id="${r.id}" data-pinned="${r.pinned ? 1 : 0}" class="${r.pinned ? 'on' : ''}">${r.pinned ? 'Unpin' : 'Pin'}</button>
         <button data-action="fly" data-pos="${JSON.stringify([(r.bbox[0] + r.bbox[2]) / 2, (r.bbox[1] + r.bbox[3]) / 2])}" data-zoom="14.5">Zoom in</button>
       </div>
@@ -130,25 +220,29 @@ export function initInspector(a: InspectorActions) {
   }
 
   function building(b: BuildingInfo) {
+    shown = null;
+    el.dataset.id = '';
     const c = KIND_COLORS[b.kind];
     const cap = (used: number, total: number) => `${used} / ${total}<div class="bar"><div style="width:${total ? Math.min(100, (used / total) * 100) : 0}%"></div></div>`;
     el.innerHTML = `<div class="insp-head"><div><h2>${esc(b.name ?? KIND_NAMES[b.kind])}</h2>
       <div class="sub"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:rgba(${c[0]},${c[1]},${c[2]},1)"></i> ${b.roles.join(' · ') || 'Unused'} · ${fmt(b.area)} m²</div></div>
       <button class="close" data-action="close">×</button></div>
       <dl class="kv">
-        ${b.homeCap ? `<dt>Households</dt><dd>${cap(b.households, b.homeCap)}${b.reserved ? ` <span class="dead">${b.reserved} on the way</span>` : ''}</dd>` : ''}
+        ${b.homeCap ? `<dt>Households</dt><dd>${cap(b.households, b.homeCap)}${b.reserved ? ` <span class="dim">${b.reserved} on the way</span>` : ''}</dd>` : ''}
         ${b.jobCap ? `<dt>Workers</dt><dd>${cap(b.workers, b.jobCap)}</dd>` : ''}
         ${b.schoolCap ? `<dt>Pupils</dt><dd>${cap(b.students, b.schoolCap)}</dd>` : ''}
         <dt>Type</dt><dd><select data-kind="${b.id}">${KIND_NAMES.map((n, k) => `<option value="${k}"${k === b.kind ? ' selected' : ''}>${n}</option>`).join('')}<option value="255">Remove</option></select></dd>
         <dt>Region</dt><dd>${esc(b.region)}</dd>
         <dt>Source</dt><dd>${b.id > 0 ? `<a class="link" href="https://www.openstreetmap.org/way/${b.id}" target="_blank" rel="noreferrer">OSM way ${b.id}</a>` : b.id < -(2 ** 52 + 2 ** 21) ? 'Address register' : 'Overture footprint'}</dd>
       </dl>
-      ${b.residents.length ? `<h3>Residents</h3><div class="tree"><div class="gen">${b.residents.map(chip).join('')}</div></div>` : ''}`;
+      ${b.residents.length ? `<h3>Residents</h3><div class="tree"><div class="gen"><div>${chips(b.residents)}</div></div></div>` : ''}
+      ${b.workerRefs.length ? `<h3 style="margin-top:10px">Workers</h3><div class="tree"><div class="gen"><div>${chips(b.workerRefs)}</div></div></div>` : ''}`;
   }
 
   return {
     show(info: PersonInfo | RegionInfo | BuildingInfo) {
       dock.classList.remove('hidden');
+      dock.classList.toggle('person', info.type === 'personInfo');
       if (info.type === 'personInfo') person(info);
       else if (info.type === 'regionInfo') region(info);
       else building(info);
@@ -159,9 +253,15 @@ export function initInspector(a: InspectorActions) {
     },
     hide() {
       dock.classList.add('hidden');
+      shown = null;
     },
     setFollowed(id: number | null) {
       followed = id;
+      const b = el.querySelector('[data-action="follow"]');
+      if (b) {
+        b.classList.toggle('on', id != null && b.getAttribute('data-id') === String(id));
+        b.textContent = b.classList.contains('on') ? 'Unfollow' : 'Follow';
+      }
     },
   };
 }

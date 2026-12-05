@@ -29,10 +29,13 @@ export function initHud() {
         <div class="grid">
           ${stat(fmt(s.births), 'born this year')}
           ${stat(fmt(s.deaths), 'died this year')}
-          ${stat(fmt(s.households), 'households')}
-          ${stat(s.activePop ? Math.round(s.employment * 100) + '%' : '—', 'adults employed')}
-          ${stat(s.activePop ? s.avgAge.toFixed(1) : '—', 'average age')}
           ${stat(fmt(s.migrating), 'moving town')}
+          ${stat(s.activePop ? Math.round(s.employment * 100) + '%' : '—', 'adults working')}
+          ${stat(s.activePop ? s.avgAge.toFixed(1) : '—', 'average age')}
+          ${stat(fmt(s.households), 'households')}
+          ${stat(fmt(s.everLived), 'ever lived')}
+          ${stat(String(s.generations), s.generations === 1 ? 'generation' : 'generations')}
+          ${stat(fmt(s.countries), s.countries === 1 ? 'country' : 'countries')}
         </div>
         ${ages}
         ${spark}`;

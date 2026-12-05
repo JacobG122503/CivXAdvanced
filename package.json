@@ -25,6 +25,7 @@
   "devDependencies": {
     "@types/node": "^18.19.130",
     "@types/topojson-client": "^3.1.5",
+    "all-the-cities": "^3.1.0",
     "electron": "^45.6.1",
     "esbuild": "^0.25.12",
     "puppeteer-core": "^24.43.1",

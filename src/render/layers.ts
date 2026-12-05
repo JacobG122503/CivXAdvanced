@@ -17,7 +17,7 @@ export const KIND_COLORS: RGBA[] = [
   [64, 156, 255, 170], // work
   [205, 95, 255, 185], // school
   [60, 225, 120, 170], // leisure
-  [70, 200, 95, 70], // park
+  [150, 205, 60, 75], // park: olive, apart from leisure's green
 ];
 export const STAGE_COLORS: RGBA[] = [
   [255, 160, 215, 255],

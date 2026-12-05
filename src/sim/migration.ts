@@ -1,68 +1,198 @@
 /**
- * Migration: push (no home, no job, stuck at home) and pull (free homes, weighted by distance
- * and by whether the inter-city network reaches the place, gravity-style).
- * Individuals in ACTIVE regions travel the real roads; aggregate regions exchange flows of people.
+ * Moving town, anywhere on Earth. A household that decides to move first picks how far
+ * (a nearby town, elsewhere in the region, across the country, or abroad), with odds that depend
+ * on age and family: young adults roam furthest, families with children and the elderly stay
+ * closer, and children only ever move with their parents. Then a destination within that range,
+ * drawn by population (the world's cities, from the gazetteer) and by room to live.
+ * Every move has a reason: work, family, a home, retirement, the city, a fresh start. People
+ * mostly move to where their relatives already live or to where the jobs are, and someone who moved
+ * for work starts there with a job.
+ * Nearby moves from a loaded town are driven along the real roads. Every other move takes the time
+ * the trip would: by road up to about 900 km (with a night's stop on long drives), flying beyond.
  */
 import { CONFIG } from '../config';
-import { fastDist } from '../shared/geo';
+import { fastDist, haversine } from '../shared/geo';
 import { joinPaths, straightPath, type Path } from '../path/router';
 import { MODE } from '../world/roadGraph';
+import { EV } from './registry';
 import type { Region } from '../world/region';
-import {
-  addPacket, addPersonToCohort, cohortAdults, cohortPop, familiesFromCohort, homeVacancy, placeFamilies, splitPacket,
-} from './aggregate';
 import type { Household } from './household';
 import { movingUnit } from './lifecycle';
 import type { Person } from './person';
-import type { Rng } from './rng';
 import type { Sim } from './sim';
 
 const M = CONFIG.migration;
+const NEAR_KM = 40;
+const REGIONAL_KM = 300;
+/** Pull of a nearby town across a border, relative to one at home: most moves stay in the country. */
+const BORDER = 0.06;
 
-/** Weighted pull of every candidate destination for people leaving `from`. */
-export function pullWeights(sim: Sim, from: Region): { r: Region; w: number }[] {
-  const out: { r: Region; w: number }[] = [];
+/** Why someone moved (stored in their story). */
+export const WHY = { WORK: 1, FAMILY: 2, HOME: 3, RETIRE: 4, CITY: 5, FRESH: 6, WITH: 7 } as const;
+
+/** "for work", "to be near" (+ the relative), ... */
+export function whyText(code: number): string {
+  switch (code) {
+    case WHY.WORK: return 'for work';
+    case WHY.FAMILY: return 'to be near';
+    case WHY.HOME: return 'to find a home';
+    case WHY.RETIRE: return 'to retire';
+    case WHY.CITY: return 'for city life';
+    case WHY.FRESH: return 'for a fresh start';
+    case WHY.WITH: return 'with';
+    default: return '';
+  }
+}
+
+/** How long a move of `km` takes, in sim seconds: driving (with a night's rest), or flying. */
+export function travelSeconds(km: number): number {
+  if (km <= 900) {
+    const hours = 0.5 + km / 75 + (km > 600 ? 9 : 0);
+    return hours * 3600;
+  }
+  // To the airport, check in, fly, land, get to the new place.
+  return (3.5 + km / 820 + 2) * 3600;
+}
+
+/** Cities within NEAR_KM of each town, kept: the gazetteer never changes. */
+const nearCache = new Map<number, { city: Int32Array; km: Float32Array }>();
+function nearCities(sim: Sim, from: Region) {
+  let c = nearCache.get(from.id);
+  if (c) return c;
+  const city: number[] = [], kms: number[] = [];
+  sim.gaz!.within(from.placeLng, from.placeLat, NEAR_KM, (i, km) => {
+    if (km < 2) return;
+    city.push(i);
+    kms.push(km);
+  });
+  c = { city: Int32Array.from(city), km: Float32Array.from(kms) };
+  if (nearCache.size > 20000) nearCache.clear();
+  nearCache.set(from.id, c);
+  return c;
+}
+
+/** Weighted pull of every known destination within the migration radius. */
+export function pullWeights(sim: Sim, from: Region, maxKm = Infinity): { r: Region; w: number; km: number }[] {
+  const out: { r: Region; w: number; km: number }[] = [];
+  const home = sim.countryOf(from);
   for (const c of sim.regions.candidatesFor(from)) {
+    if (c.km > maxKm) continue;
     const r = sim.regions.get(c.id);
     if (!r || r === from || r.loading) continue;
-    const vac = homeVacancy(r);
+    const vac = r.vacancy;
     if (vac <= 0) continue;
     const connected = sim.regions.connected(r) ? 1 : M.unconnectedFactor;
-    const w = Math.pow(vac, 0.85) * Math.exp(-c.km / M.decayKm) * connected;
-    if (w > 0) out.push({ r, w });
+    const border = home >= 0 && sim.countryOf(r) !== home ? BORDER : 1;
+    const w = Math.pow(vac, 0.85) * Math.exp(-c.km / M.decayKm) * connected * border;
+    if (w > 0) out.push({ r, w, km: c.km });
   }
   return out;
 }
 
-/**
- * Beyond the usual migration radius: every known town with room, at any distance, nearest first.
- * Weighted low, so they only matter once everything closer is full.
- */
-function farWeights(sim: Sim, from: Region): { r: Region; w: number }[] {
-  const near = new Set(sim.regions.candidatesFor(from).map((c) => c.id));
-  const out: { r: Region; w: number; km: number }[] = [];
-  for (const r of sim.regions.all()) {
-    if (r === from || near.has(r.id) || r.loading || r.homeCap <= 0) continue;
-    const vac = homeVacancy(r);
-    if (vac <= 0) continue;
-    const km = fastDist(from.placeLng, from.placeLat, r.placeLng, r.placeLat) / 1000;
-    out.push({ r, km, w: Math.pow(vac, 0.85) * 1e-6 * Math.exp(-km / 500) });
-  }
-  out.sort((a, b) => a.km - b.km);
-  return out.slice(0, 200);
+function weighted<T extends { w: number }>(sim: Sim, list: T[]): T | null {
+  let total = 0;
+  for (const x of list) total += x.w;
+  if (total <= 0) return null;
+  let u = sim.rng.next() * total;
+  for (const x of list) if ((u -= x.w) <= 0) return x;
+  return list[list.length - 1];
 }
 
-export function pickTarget(sim: Sim, from: Region, rng: Rng): Region | null {
-  const ws = pullWeights(sim, from);
-  if (!ws.length) return null;
-  let total = 0;
-  for (const x of ws) total += x.w;
-  let u = rng.next() * total;
-  for (const x of ws) {
-    u -= x.w;
-    if (u <= 0) return x.r;
+type Band = 'near' | 'regional' | 'country' | 'abroad';
+
+/** How far a household goes, by who is in it and why they move. */
+function pickBand(sim: Sim, unit: Person[], pressured: boolean): Band {
+  const today = sim.clock.day;
+  const age = unit[0].ageYears(today);
+  const kids = unit.filter((m) => m.ageYears(today) < 18).length;
+  let near = 0.45, regional = 0.3, country = 0.2, abroad = 0.05;
+  if (age < 30) {
+    country *= 1.25;
+    abroad *= 1.4;
+  } else if (age >= 65) {
+    near *= 1.5;
+    country *= 0.8;
+    abroad *= 0.4;
+  } else if (age >= 50) {
+    near *= 1.2;
+    abroad *= 0.7;
   }
-  return ws[ws.length - 1].r;
+  if (kids) {
+    near *= 1.25;
+    country *= 0.8;
+    abroad *= 0.5;
+  }
+  if (pressured) {
+    near *= 1.3;
+    regional *= 1.2;
+    abroad *= 0.6;
+  }
+  let u = sim.rng.next() * (near + regional + country + abroad);
+  if ((u -= near) < 0) return 'near';
+  if ((u -= regional) < 0) return 'regional';
+  if ((u -= country) < 0) return 'country';
+  return 'abroad';
+}
+
+/** Where a household leaving `from` goes; null if nowhere suitable was found. */
+export function chooseDestination(sim: Sim, from: Region, unit: Person[], pressured: boolean, why = 0): Region | null {
+  const g = sim.gaz;
+  const lng = from.placeLng, lat = from.placeLat;
+  // Work and city life draw people to big places; retirement to small ones.
+  const sizeExp = why === WHY.WORK ? 1 : why === WHY.CITY ? 1.25 : why === WHY.RETIRE ? 0.45 : 0.85;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let band = attempt === 2 ? 'near' : pickBand(sim, unit, pressured);
+    if (why === WHY.HOME && band !== 'near') band = 'regional';
+    if (why === WHY.CITY && band === 'near') band = 'regional';
+    let dest: Region | null = null;
+    if (!g) {
+      const pick = weighted(sim, pullWeights(sim, from));
+      if (pick) dest = pick.r;
+    } else if (band === 'near') {
+      // A town nearby, by size and distance (rarely across a border).
+      const home = sim.countryOf(from);
+      const near = nearCities(sim, from);
+      const n = near.city.length;
+      if (n) {
+        const w = new Float64Array(n);
+        let total = 0;
+        for (let k = 0; k < n; k++) {
+          const i = near.city[k];
+          const border = home >= 0 && g.country[i] !== home ? BORDER : 1;
+          total += w[k] = Math.pow(g.pop[i], sizeExp) * Math.exp(-near.km[k] / M.decayKm) * border;
+        }
+        let u = sim.rng.next() * total, k = 0;
+        while (k < n - 1 && (u -= w[k]) > 0) k++;
+        if (total > 0) dest = sim.cityRegion(near.city[k]);
+      }
+    } else if (band === 'regional') {
+      // Mostly within the country: a city across the border is only kept now and then.
+      const home = sim.countryOf(from);
+      const i = g.sampleNear(sim.rng, lng, lat, NEAR_KM, REGIONAL_KM, (km) => Math.exp(-km / 110), (c) => (home < 0 || g.country[c] === home || sim.rng.chance(BORDER)) && sizeOk(sim, g.pop[c], sizeExp));
+      if (i >= 0) dest = sim.cityRegion(i);
+    } else {
+      const home = sim.countryOf(from);
+      for (let k = 0; k < 16 && !dest; k++) {
+        const i = band === 'country' ? g.sample(sim.rng, home) : g.sample(sim.rng);
+        if (i < 0) break;
+        const km = haversine(lng, lat, g.lng[i], g.lat[i]) / 1000;
+        if (band === 'country' ? km < REGIONAL_KM : g.country[i] === home) continue;
+        if (!sizeOk(sim, g.pop[i], sizeExp)) continue;
+        // Abroad: neighbouring countries are likelier than the far side of the world.
+        if (band === 'abroad' && !sim.rng.chance(Math.pow(2500 / (km + 2500), 0.8))) continue;
+        dest = sim.cityRegion(i);
+      }
+    }
+    if (dest && dest !== from && dest.vacancy >= 1) return dest;
+  }
+  return null;
+}
+
+/** Thin out towns by size when a mover cares about it (samples are drawn by population ^ 0.85). */
+function sizeOk(sim: Sim, pop: number, exp: number) {
+  if (exp === 0.85) return true;
+  const ratio = Math.pow(Math.max(1000, pop) / 50000, exp - 0.85);
+  return sim.rng.chance(Math.min(1, ratio));
 }
 
 export function recordFlow(sim: Sim, from: number, to: number, n: number) {
@@ -80,58 +210,161 @@ export function recordFlow(sim: Sim, from: number, to: number, n: number) {
   if (b) b.stats.inMig += n;
 }
 
-/** An individual (and their partner and young children) considers leaving the region. */
+/** A person (with their partner and young children) decides to move town. */
 export function tryMigrate(sim: Sim, p: Person, pressured: boolean) {
   const from = sim.regions.get(p.regionId);
   if (!from) return;
-  // Without pressure, only move if somewhere else has clearly more room.
-  const target = pickTarget(sim, from, sim.rng);
-  if (!target) return;
-  if (!pressured && homeVacancy(target) < 3) return;
-  beginMigration(sim, movingUnit(sim, p), target);
+  const unit = movingUnit(sim, p);
+  const rng = sim.rng;
+  const today = sim.clock.day;
+  const age = p.ageYears(today);
+  const kids = unit.length > (p.partnerId != null ? 2 : 1);
+  const pushed = !p.housed || p.homePressure >= 12 || p.unemployedMonths >= 6;
+  // Roots: someone who just moved, or has parents or grown children in town, mostly stays put.
+  const last = sim.reg.lastEvent(p.id, EV.MOVED);
+  if (!pushed && today - last < 3 * 365 && rng.chance(0.8)) return;
+  const rooted = closeFamilyHere(sim, p);
+  if (!pushed && rooted && rng.chance(0.6)) return;
+  // Family first: the old move near their children, young parents near the grandparents.
+  const fam = rooted ? null : familyTown(sim, p, age);
+  if (fam && rng.chance(age >= 65 ? 0.65 : kids ? 0.4 : 0.25) && fam.r.vacancy >= 1) {
+    beginMigration(sim, unit, fam.r, undefined, 0, WHY.FAMILY, fam.rel);
+    return;
+  }
+  let why: number;
+  if (!p.housed || p.homePressure >= 12) why = WHY.HOME;
+  else if (p.unemployedMonths >= 6) why = WHY.WORK;
+  else if (age >= 62) why = WHY.RETIRE;
+  else if (age < 32 && !kids) why = rng.chance(0.55) ? WHY.WORK : rng.chance(0.6) ? WHY.CITY : WHY.FRESH;
+  else why = rng.chance(0.7) ? WHY.WORK : WHY.FRESH;
+  const target = chooseDestination(sim, from, unit, pressured, why);
+  if (target) beginMigration(sim, unit, target, undefined, 0, why);
+}
+
+/** Parents or children (not in the same home) living in the same town. */
+function closeFamilyHere(sim: Sim, p: Person): boolean {
+  const reg = sim.reg;
+  const here = (id: number) => {
+    const q = sim.persons.get(id);
+    return !!q && q.regionId === p.regionId && q.householdId !== p.householdId && q.state !== 'MIGRATING';
+  };
+  for (const k of reg.kids(p.id)) if (here(k)) return true;
+  for (const par of reg.parents(p.id)) if (here(par)) return true;
+  return false;
+}
+
+/** A living relative's town elsewhere: children (for the old), parents, siblings. */
+function familyTown(sim: Sim, p: Person, age: number): { r: Region; rel: number } | null {
+  const reg = sim.reg;
+  const cands: { id: number; w: number }[] = [];
+  const add = (id: number, w: number) => {
+    const q = sim.persons.get(id);
+    if (q && q.regionId !== p.regionId && q.state !== 'MIGRATING' && q.housed) cands.push({ id, w });
+  };
+  for (const k of reg.kids(p.id)) add(k, age >= 55 ? 4 : 1);
+  for (const par of reg.parents(p.id)) {
+    add(par, age < 45 ? 2 : 1);
+    for (const s of reg.kids(par)) if (s !== p.id) add(s, 0.7);
+  }
+  if (!cands.length) return null;
+  let total = 0;
+  for (const c of cands) total += c.w;
+  let u = sim.rng.next() * total;
+  let pick = cands[0];
+  for (const c of cands) if ((u -= c.w) <= 0) { pick = c; break; }
+  const r = sim.regions.get(sim.persons.get(pick.id)!.regionId);
+  return r ? { r, rel: pick.id } : null;
 }
 
 /**
- * People who found no home where they appeared move to towns with room, each drawn by pull, on one
- * shared route per destination, leaving over the next hour. Returns the units nobody could take.
+ * People who found no home where they are (spawned into a full town, or left homeless) move to
+ * towns with room: nearest first by pull, then further afield. Returns the units nobody took.
  */
 export function relocate(sim: Sim, units: Person[][], from: Region, origin: [number, number]): Person[][] {
-  const ws = [...pullWeights(sim, from), ...farWeights(sim, from)].map((x) => ({ ...x, left: Math.floor(homeVacancy(x.r)) }));
+  type Cand = { r?: Region; city?: number; w: number; left: number };
+  const ws: Cand[] = pullWeights(sim, from).map((x) => ({ r: x.r, w: x.w, left: Math.floor(x.r.vacancy) }));
+  const g = sim.gaz;
+  if (g) {
+    const home = sim.countryOf(from);
+    g.within(from.placeLng, from.placeLat, REGIONAL_KM, (i, km) => {
+      const r = sim.regions.get(sim.regions.grid.idOf(g.lng[i], g.lat[i]));
+      if (r && r.homeCap > 0) return;
+      const homes = g.pop[i] / CONFIG.estimate.personsPerHousehold;
+      const border = home >= 0 && g.country[i] !== home ? BORDER : 1;
+      ws.push({ city: i, w: Math.pow(homes, 0.85) * Math.exp(-km / 40) * 0.5 * border, left: Math.floor(homes) });
+    });
+  }
   const paths = new Map<number, Path>();
   let i = 0;
   for (; i < units.length; i++) {
     let total = 0;
     for (const x of ws) if (x.left > 0) total += x.w;
-    if (total <= 0) break;
-    let u = sim.rng.next() * total;
-    let pick = ws[0];
-    for (const x of ws) {
-      if (x.left <= 0) continue;
-      pick = x;
-      if ((u -= x.w) <= 0) break;
-    }
-    pick.left--;
-    let path = paths.get(pick.r.id);
-    if (!path && !sim.isFast()) paths.set(pick.r.id, (path = planTrip(sim, origin, [pick.r.placeLng, pick.r.placeLat], pick.r)));
-    beginMigration(sim, units[i], pick.r, path, sim.rng.range(0, 3600));
+    let target: Region | null = null;
+    if (total > 0) {
+      let u = sim.rng.next() * total;
+      let pick = ws[0];
+      for (const x of ws) {
+        if (x.left <= 0) continue;
+        pick = x;
+        if ((u -= x.w) <= 0) break;
+      }
+      pick.left--;
+      target = pick.r ?? sim.cityRegion(pick.city!);
+    } else target = chooseDestination(sim, from, units[i], true);
+    if (!target) break;
+    let path = paths.get(target.id);
+    const km = fastDist(origin[0], origin[1], target.placeLng, target.placeLat) / 1000;
+    if (!path && !sim.isFast() && km < 250) paths.set(target.id, (path = planTrip(sim, origin, [target.placeLng, target.placeLat], target)));
+    beginMigration(sim, units[i], target, path, sim.rng.range(0, 3600));
   }
   return units.slice(i);
 }
 
-export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?: Path, delay = 0) {
+export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?: Path, delay = 0, why: number = WHY.HOME, rel = 0) {
   if (!unit.length) return;
   const lead = unit[0];
   const fromRegion = lead.regionId;
+  const from = sim.regions.get(fromRegion);
+  const today = sim.clock.day;
+  // The story: why the lead moved; everyone else came with them.
+  for (const m of unit) {
+    const code = m === lead ? why : WHY.WITH;
+    const about = m === lead ? rel : lead.id;
+    sim.reg.event(m.id, today, EV.WHY, code | (about << 3));
+  }
   const hh = sim.newHousehold();
+  hh.why = why;
   for (const m of unit) {
     sim.moveToHousehold(m, hh);
     sim.setJob(m, null);
     sim.setSchool(m, null);
+    m.workPending = m.schoolPending = false;
   }
   hh.migrating = true;
   hh.targetRegion = target.id;
   recordFlow(sim, fromRegion, target.id, unit.length);
+  sim.onMigrate(unit, from, target);
 
+  const km = haversine(lead.x, lead.y, target.placeLng, target.placeLat) / 1000;
+  // Only a trip that starts on screen and stays within driving range is driven on the map. Any
+  // other is off the map for as long as the drive or the flight takes.
+  if (sim.isFast() || lead.aslot < 0 || km > 250) {
+    hh.departAt = sim.now + delay;
+    hh.arriveAt = hh.departAt + travelSeconds(km);
+    hh.fromLng = lead.x;
+    hh.fromLat = lead.y;
+    for (const m of unit) {
+      m.state = 'MIGRATING';
+      m.at = null;
+      m.away = false;
+      m.path = null;
+      m.routePending = false;
+      m.migrationTargetRegion = target.id;
+      sim.refreshAwake(m);
+    }
+    sim.transit.push(hh);
+    return;
+  }
   let dest: [number, number] = [target.placeLng, target.placeLat];
   if (target.state === 'ACTIVE' && target.detail) {
     const c = target.center;
@@ -143,21 +376,18 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
       dest = home.pos;
     }
   }
-  if (sim.isFast()) {
-    arriveHousehold(sim, hh);
-    return;
-  }
-  const from: [number, number] = [lead.x, lead.y];
-  const path = shared ?? planTrip(sim, from, dest, target);
+  const path = shared ?? planTrip(sim, [lead.x, lead.y], dest, target);
   for (const m of unit) {
     m.state = 'MIGRATING';
     m.at = null;
+    m.away = false;
     m.path = path;
     m.departT = sim.now + delay;
     m.pathIdx = 0;
     m.pathTarget = hh.reservedHome;
     m.routePending = false;
     m.migrationTargetRegion = target.id;
+    sim.refreshAwake(m);
   }
 }
 
@@ -195,12 +425,21 @@ function localPath(sim: Sim, from: [number, number], to: [number, number], onGra
   return straightPath(from, to, 14);
 }
 
-/** A migrating household reaches its destination. */
+/** A moving household reaches its new town. */
 export function arriveHousehold(sim: Sim, hh: Household) {
   const target = hh.targetRegion != null ? sim.regions.get(hh.targetRegion) : undefined;
   const members = [...hh.members].map((id) => sim.persons.get(id)!).filter(Boolean);
   hh.migrating = false;
-  if (target && target.state === 'ACTIVE' && target.detail) {
+  hh.targetRegion = null;
+  hh.arriveAt = null;
+  if (!members.length) return;
+  const forWork = hh.why === WHY.WORK;
+  hh.why = 0;
+  const r = target ?? sim.regions.get(members[0]?.regionId ?? -1);
+  if (!r) return;
+  r.everPopulated = true;
+  if (r.state === 'UNLOADED') r.state = 'AGGREGATE';
+  if (r.state === 'ACTIVE' && r.detail) {
     let homeId = hh.reservedHome;
     if (homeId != null) {
       const b = sim.buildings.get(homeId);
@@ -211,88 +450,77 @@ export function arriveHousehold(sim: Sim, hh: Household) {
     hh.reservedHome = null;
     if (homeId == null) {
       const lead = members[0];
-      homeId = sim.findHome(lead ? [lead.x, lead.y] : target.center, 30000, target.id)?.id ?? null;
+      homeId = sim.findHome(lead && lead.state === 'MIGRATING' ? [lead.x, lead.y] : r.center, 30000, r.id)?.id ?? null;
     }
+    for (const m of members) m.regionId = r.id;
     sim.setHome(hh, homeId);
+    const b = homeId != null ? sim.buildings.get(homeId) : undefined;
     for (const m of members) {
-      m.regionId = homeId != null ? sim.buildings.get(homeId)!.regionId : target.id;
-      m.homeId = homeId;
       m.path = null;
-      m.at = homeId;
+      m.at = b ? b.id : null;
       m.state = 'AT_HOME';
       m.migrationTargetRegion = null;
       m.unemployedMonths = 0;
       m.homePressure = 0;
       m.searchCooldown = 0;
-      if (homeId != null) {
-        const b = sim.buildings.get(homeId)!;
+      if (b) {
         m.x = b.cx;
         m.y = b.cy;
       }
+      sim.refreshAwake(m);
       sim.ensureAssignments(m);
     }
     return;
   }
-  // Into the wider world: hand them to the destination's cohort.
-  const r = target ?? sim.regions.get(members[0]?.regionId ?? -1);
-  if (!r) return;
-  const today = sim.clock.day;
+  if (forWork) startJob(sim, members[0], r);
+  // A town that isn't loaded: they live there dormant; their address is picked when it loads.
+  hh.reservedHome = null;
+  sim.placeHousehold(hh, r.id, null);
+  const [x, y] = sim.spotIn(r);
   for (const m of members) {
-    addPersonToCohort(r, m, today);
-    sim.removePerson(m);
+    m.regionId = r.id;
+    m.path = null;
+    m.at = null;
+    m.away = false;
+    m.state = 'AT_HOME';
+    m.migrationTargetRegion = null;
+    m.unemployedMonths = 0;
+    m.homePressure = 0;
+    m.searchCooldown = 0;
+    m.x = x;
+    m.y = y;
+    sim.refreshAwake(m);
   }
-  r.households += 1;
-  if (r.state === 'UNLOADED') r.state = 'AGGREGATE';
-  r.everPopulated = true;
 }
 
-/** Distribute an aggregate region's emigrants over destinations by pull. */
-export function distributeAggregate(sim: Sim, from: Region, packet: Int32Array, rng: Rng) {
-  const n = cohortPop(packet);
-  if (!n) return;
-  const ws = pullWeights(sim, from);
-  if (!ws.length) {
-    addPacket(from.cohort, packet);
-    return;
-  }
-  // Keep a handful of destinations, sampled by weight.
-  ws.sort((a, b) => b.w - a.w);
-  const top = ws.slice(0, Math.max(1, Math.min(6, Math.ceil(n / 3))));
-  const parts = splitPacket(packet, top.map((x) => x.w), rng);
-  for (let k = 0; k < top.length; k++) {
-    const part = parts[k];
-    const cnt = cohortPop(part);
-    if (!cnt) continue;
-    const to = top[k].r;
-    recordFlow(sim, from.id, to.id, cnt);
-    if (to.state === 'ACTIVE' && to.detail) spawnArrivals(sim, to, part, from, rng);
-    else {
-      addPacket(to.cohort, part);
-      to.households = Math.round(cohortAdults(to.cohort) / 1.85);
-      if (to.state === 'UNLOADED') to.state = 'AGGREGATE';
-      to.everPopulated = true;
-    }
-  }
-  from.households = Math.round(cohortAdults(from.cohort) / 1.85);
+/** Someone who moved for work starts the job they came for. */
+function startJob(sim: Sim, p: Person, r: Region) {
+  if (p.lifeStage !== 'ADULT' || p.workId != null || p.workPending) return;
+  p.workPending = true;
+  p.unemployedMonths = 0;
+  r.employed++;
+  sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(`work in ${sim.label(r)}`));
 }
 
-/** Aggregate emigrants reaching an ACTIVE region become individuals arriving from the direction they came. */
-function spawnArrivals(sim: Sim, to: Region, packet: Int32Array, from: Region, rng: Rng) {
-  const c = to.center, f = from.center;
-  const dx = f[0] - c[0], dy = f[1] - c[1];
-  const half = (to.bbox[2] - to.bbox[0]) / 2;
-  const k = half / Math.max(Math.abs(dx), Math.abs(dy), 1e-9);
-  const edge: [number, number] = [c[0] + dx * Math.min(1, k), c[1] + dy * Math.min(1, k)];
-  const people = placeFamilies(sim, to, familiesFromCohort(packet, rng), rng, edge);
-  if (sim.isFast()) return;
-  for (const p of people) {
-    if (p.homeId == null) continue;
-    const home = sim.buildings.get(p.homeId)!;
-    p.path = localPath(sim, edge, home.pos, true);
-    p.departT = sim.now;
-    p.pathIdx = 0;
-    p.pathTarget = home.id;
-    p.at = null;
-    p.state = 'COMMUTING';
+/** Households travelling off the map that have arrived by now. */
+export function checkTransit(sim: Sim) {
+  const T = sim.transit;
+  const now = sim.now;
+  for (let i = 0; i < T.length; i++) {
+    const hh = T[i];
+    if (hh.migrating && hh.arriveAt != null && now < hh.arriveAt) continue;
+    T[i] = T[T.length - 1];
+    T.pop();
+    i--;
+    if (hh.migrating) arriveHousehold(sim, hh);
   }
 }
+
+/** Where a household travelling off the map is now, and the share of the trip done. */
+export function transitPos(sim: Sim, hh: Household): { pos: [number, number]; done: number } {
+  const t = hh.targetRegion != null ? sim.regions.get(hh.targetRegion) : undefined;
+  if (!t || hh.arriveAt == null) return { pos: [hh.fromLng, hh.fromLat], done: 0 };
+  const done = Math.max(0, Math.min(1, (sim.now - hh.departAt) / Math.max(1, hh.arriveAt - hh.departAt)));
+  return { pos: [hh.fromLng + (t.placeLng - hh.fromLng) * done, hh.fromLat + (t.placeLat - hh.fromLat) * done], done };
+}
+

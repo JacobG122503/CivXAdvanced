@@ -1,4 +1,9 @@
-/** A simulated human: attributes + a small state machine. Only exists in ACTIVE regions (and in transit). */
+/**
+ * A living person: what the simulation needs from day to day. Identity and family history are in
+ * the Registry (sim.reg) under the same id, and outlive the person.
+ * People in towns whose streets are loaded are "awake" (they move about); everyone else lives on
+ * "dormant", keeping their home, job, family and life events, just without walking anywhere.
+ */
 import { CONFIG } from '../config';
 import type { ActivityState, LifeStage } from '../shared/types';
 import type { Path } from '../path/router';
@@ -15,9 +20,15 @@ export class Person {
   schoolId: number | null = null;
 
   householdId: number | null = null;
+  /** Current living partner (the registry also remembers a late one). */
   partnerId: number | null = null;
-  parentIds: number[] = [];
-  childIds: number[] = [];
+  /** Has a home: a building, or (in a town not loaded yet) an address still to be assigned. */
+  housed = false;
+  /** Employed / at school in a town not loaded yet; the exact building is assigned when it loads. */
+  workPending = false;
+  schoolPending = false;
+  /** Off the loaded map right now (e.g. at work in a town that isn't loaded). */
+  away = false;
 
   state: ActivityState = 'AT_HOME';
   /** Last drawn position (lng, lat). */
@@ -36,6 +47,8 @@ export class Person {
 
   /** Index in Sim.alive. */
   slot = -1;
+  /** Index in Sim.awake, or -1 while dormant. */
+  aslot = -1;
   /** Personal shift of the daily routine, minutes (-45..45) so everyone doesn't leave at once. */
   schedOffset = 0;
   unemployedMonths = 0;
@@ -81,15 +94,4 @@ export function stageFor(age: number): LifeStage {
 export function annualMortality(age: number): number {
   const q = 0.0004 + 0.000028 * Math.exp(0.094 * age) + (age < 1 ? 0.004 : 0);
   return Math.min(0.6, q);
-}
-
-export interface DeadRecord {
-  id: number;
-  name: string;
-  sex: 'M' | 'F';
-  birthDay: number;
-  deathDay: number;
-  parentIds: number[];
-  childIds: number[];
-  partnerId: number | null;
 }

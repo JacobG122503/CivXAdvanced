@@ -111,13 +111,9 @@ export function initLoading() {
     get active() {
       return jobs.size > 0;
     },
-    /** Redraw; `holding` keeps the screen up while a new or resumed world waits for its first regions. */
+    /** Redraw. Only a brand-new world waiting for its first region shows the screen: every other load is silent. */
     render(holding: boolean) {
-      // Loads from the cache finish in well under a second: don't flash the screen for them.
-      const t = performance.now();
-      let slow = false;
-      for (const j of jobs.values()) if (t - j.born > 900 || j.stage === 'osm' || j.stage === 'buildings') slow = true;
-      const visible = slow || holding;
+      const visible = holding;
       el.classList.toggle('hidden', !visible);
       if (!visible) {
         shownPct = 0;
@@ -143,6 +139,8 @@ export function initLoading() {
       const p = Math.min(0.99, spent / (spent + eta));
       // Never move backwards when an estimate grows.
       shownPct = Math.max(shownPct, p);
+      // The time left follows the bar: what's done took `spent`, so the rest takes about this.
+      if (shownPct > 0.02) eta = Math.max(1, (spent * (1 - shownPct)) / shownPct);
       bar.style.width = `${(shownPct * 100).toFixed(1)}%`;
       pct.textContent = `${Math.floor(shownPct * 100)}%`;
       const n = jobs.size > 1 ? ` · ${jobs.size} regions` : '';

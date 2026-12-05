@@ -54,8 +54,11 @@ export const CONFIG = {
     childMax: 11,
     studentMax: 17,
     adultMax: 64,
-    /** Births per partnered woman (18-44) per year, before housing pressure. */
-    fertility: 0.22,
+    /**
+     * Births per partnered woman (18-44) per year, before housing pressure. 0.15 grows a world by
+     * about 0.9% a year, like the real one today (0.22 doubled it every 37 years).
+     */
+    fertility: 0.15,
     maxChildren: 5,
     pairChanceMonthly: 0.06,
     leaveHomeMonthly: 0.05,

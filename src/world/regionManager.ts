@@ -9,9 +9,10 @@
 import { CONFIG } from '../config';
 import { fastDist, Grid } from '../shared/geo';
 import type { BBox, Places } from '../shared/types';
-import { regionPop } from '../sim/aggregate';
+import type { Rng } from '../sim/rng';
 import type { Sim } from '../sim/sim';
-import { Region } from './region';
+import type { Gazetteer } from './gazetteer';
+import { EST, Region } from './region';
 
 export interface View {
   bbox: BBox;
@@ -26,10 +27,14 @@ export class RegionManager {
   private map = new Map<number, Region>();
   private buckets = new Map<number, number[]>();
   private bucketed = new Set<number>();
-  private candCache = new Map<number, { version: number; list: { id: number; km: number }[] }>();
+  private candCache = new Map<number, { stamp: number; list: { id: number; km: number }[] }>();
+  /** Bumped per bucket when a region joins it, so candidate lists only refresh when their area changes. */
+  private bucketVer = new Map<number, number>();
   tilesLoaded = new Set<number>();
   tilesRequested = new Set<number>();
   placesApplied = new Set<number>();
+  /** Gazetteer cities whose capacity has been estimated. */
+  citiesApplied = new Set<number>();
   tileOutstanding: number | null = null;
   /** Bumped whenever capacities change, so destination lists are recomputed. */
   version = 0;
@@ -50,10 +55,12 @@ export class RegionManager {
     this.map.clear();
     this.buckets.clear();
     this.bucketed.clear();
+    this.bucketVer.clear();
     this.candCache.clear();
     this.tilesLoaded.clear();
     this.tilesRequested.clear();
     this.placesApplied.clear();
+    this.citiesApplied.clear();
     this.tileOutstanding = null;
     this.lastPrefetch = '';
     this.activeList = null;
@@ -95,6 +102,7 @@ export class RegionManager {
     let arr = this.buckets.get(b);
     if (!arr) this.buckets.set(b, (arr = []));
     arr.push(r.id);
+    this.bucketVer.set(b, (this.bucketVer.get(b) ?? 0) + 1);
   }
 
   /** Does the inter-city network reach this region? */
@@ -107,7 +115,39 @@ export class RegionManager {
     return r.hub >= 0;
   }
 
-  /** Spread each place's estimated population over the regions it covers, as capacity estimates. */
+  /**
+   * Spread a place's population over the grid cells it covers, as capacity estimates (for cells
+   * not measured from real buildings). Returns the cells touched.
+   */
+  private spread(lng: number, lat: number, P: number, apply: (r: Region, share: number) => void) {
+    const rKm = Math.max(0.4, Math.min(25, 0.6 * Math.sqrt(P / 1000)));
+    const dLat = rKm / 110.54, dLng = rKm / (111.32 * Math.cos((lat * Math.PI) / 180));
+    const share = new Map<number, number>();
+    let total = 0;
+    const S = 9;
+    for (let a = 0; a < S; a++)
+      for (let b = 0; b < S; b++) {
+        const u = ((a + 0.5) / S) * 2 - 1, v = ((b + 0.5) / S) * 2 - 1;
+        if (u * u + v * v > 1) continue;
+        const id = this.grid.idOf(lng + u * dLng, lat + v * dLat);
+        share.set(id, (share.get(id) ?? 0) + 1);
+        total++;
+      }
+    for (const [id, cnt] of share) apply(this.getOrCreate(id), cnt / total);
+  }
+
+  private nameCell(lng: number, lat: number, P: number, name: string) {
+    const home = this.getOrCreate(this.grid.idOf(lng, lat));
+    if (P > home.placePop) {
+      home.placePop = P;
+      home.placeName = name;
+      home.placeLng = lng;
+      home.placeLat = lat;
+      home.town = undefined;
+    }
+  }
+
+  /** Estimate capacities from the places of an inter-city tile (they replace rougher city estimates). */
   addPlaces(tileId: number, places: Places) {
     if (this.placesApplied.has(tileId)) return;
     this.placesApplied.add(tileId);
@@ -115,50 +155,70 @@ export class RegionManager {
     const touched = new Set<Region>();
     for (let i = 0; i < places.count; i++) {
       const P = places.pop[i];
-      const lng = places.lng[i], lat = places.lat[i];
-      const rKm = Math.max(0.4, Math.min(25, 0.6 * Math.sqrt(P / 1000)));
-      const dLat = rKm / 110.54, dLng = rKm / (111.32 * Math.cos((lat * Math.PI) / 180));
-      const share = new Map<number, number>();
-      let total = 0;
-      const S = 9;
-      for (let a = 0; a < S; a++)
-        for (let b = 0; b < S; b++) {
-          const u = (a + 0.5) / S * 2 - 1, v = (b + 0.5) / S * 2 - 1;
-          if (u * u + v * v > 1) continue;
-          const id = this.grid.idOf(lng + u * dLng, lat + v * dLat);
-          share.set(id, (share.get(id) ?? 0) + 1);
-          total++;
+      this.spread(places.lng[i], places.lat[i], P, (r, f) => {
+        if (r.capKnown) return;
+        if (r.est === EST.CITY) {
+          r.homeCap = r.jobCap = r.schoolCap = 0;
         }
-      for (const [id, cnt] of share) {
-        const r = this.getOrCreate(id);
-        if (r.capKnown) continue;
-        const f = cnt / total;
+        r.est = EST.PLACES;
         r.homeCap += (P / E.personsPerHousehold) * f;
         r.jobCap += P * E.jobsPerPerson * f;
         r.schoolCap += P * E.seatsPerPerson * f;
         touched.add(r);
-      }
-      const home = this.getOrCreate(this.grid.idOf(lng, lat));
-      if (P > home.placePop) {
-        home.placePop = P;
-        home.placeName = places.names[i];
-        home.placeLng = lng;
-        home.placeLat = lat;
-      }
+      });
+      this.nameCell(places.lng[i], places.lat[i], P, places.names[i]);
     }
     for (const r of touched) this.touchCapacity(r);
     this.version++;
   }
 
+  /**
+   * The region a mover settles in when heading for gazetteer city i: a cell somewhere across the
+   * city's extent. A cell never estimated before gets its share of the city's population as
+   * capacity (only cells people actually move to are created).
+   */
+  cityRegion(g: Gazetteer, i: number, rng: Rng): Region {
+    const lng = g.lng[i], lat = g.lat[i], P = g.pop[i];
+    const rKm = Math.max(0.4, Math.min(25, 0.6 * Math.sqrt(P / 1000)));
+    const kx = 111.32 * Math.cos((lat * Math.PI) / 180);
+    const cellKm2 = CONFIG.regionSizeDeg * kx * CONFIG.regionSizeDeg * 110.54;
+    const share = Math.min(1, cellKm2 / (Math.PI * rKm * rKm));
+    if (!this.citiesApplied.has(i)) {
+      this.citiesApplied.add(i);
+      this.nameCell(lng, lat, P, g.names[i]);
+    }
+    let fallback: Region | null = null;
+    for (let k = 0; k < 6; k++) {
+      const d = k === 0 && rng.chance(0.3) ? 0 : rKm * Math.sqrt(rng.next()) * 0.85;
+      const a = rng.next() * Math.PI * 2;
+      const r = this.getOrCreate(this.grid.idOf(lng + (Math.cos(a) * d) / kx, lat + (Math.sin(a) * d) / 110.54));
+      if (!r.capKnown && r.est === EST.NONE) {
+        const E = CONFIG.estimate;
+        r.est = EST.CITY;
+        r.homeCap = (P / E.personsPerHousehold) * share;
+        r.jobCap = P * E.jobsPerPerson * share;
+        r.schoolCap = P * E.seatsPerPerson * share;
+        this.touchCapacity(r);
+      }
+      if (!r.placeName && !r.town) r.town = g.names[i];
+      fallback ??= r;
+      if (r.vacancy >= 1) return r;
+    }
+    return fallback!;
+  }
+
   /** Destinations within the migration radius: the nearest few hundred plus the biggest. */
   candidatesFor(r: Region): { id: number; km: number }[] {
-    const c = this.candCache.get(r.id);
-    if (c && c.version === this.version) return c.list;
     const rad = CONFIG.migration.radiusKm;
     const lng = r.placeLng, lat = r.placeLat;
     const dLat = rad / 110.54, dLng = rad / (111.32 * Math.cos((lat * Math.PI) / 180));
+    const cells = this.bucketGrid.cellsIn([lng - dLng, lat - dLat, lng + dLng, lat + dLat], 400);
+    let stamp = 0;
+    for (const b of cells) stamp += this.bucketVer.get(b) ?? 0;
+    const c = this.candCache.get(r.id);
+    if (c && c.stamp === stamp) return c.list;
     const all: { id: number; km: number; cap: number }[] = [];
-    for (const b of this.bucketGrid.cellsIn([lng - dLng, lat - dLat, lng + dLng, lat + dLat], 400)) {
+    for (const b of cells) {
       const ids = this.buckets.get(b);
       if (!ids) continue;
       for (const id of ids) {
@@ -172,7 +232,7 @@ export class RegionManager {
     const near = all.slice(0, 250);
     const big = all.slice(250).sort((a, b) => b.cap - a.cap).slice(0, 30);
     const list = [...near, ...big].map(({ id, km }) => ({ id, km }));
-    this.candCache.set(r.id, { version: this.version, list });
+    this.candCache.set(r.id, { stamp, list });
     return list;
   }
 
@@ -296,7 +356,7 @@ export class RegionManager {
     const f = CONFIG.tileFrontierDeg;
     // Nearest populated places first, so the network grows outward from the people.
     for (const r of this.map.values()) {
-      if (!(r.state === 'ACTIVE' || r.loading || (r.everPopulated && regionPop(r) > 0))) continue;
+      if (!(r.state === 'ACTIVE' || r.loading || (r.everPopulated && r.residents > 0))) continue;
       const b = r.bbox;
       for (const t of this.tileGrid.cellsIn([b[0] - f, b[1] - f, b[2] + f, b[3] + f])) {
         if (this.tilesLoaded.has(t) || this.tilesRequested.has(t) || (this.tileRetry.get(t) ?? 0) > performance.now()) continue;

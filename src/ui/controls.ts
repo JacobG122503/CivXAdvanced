@@ -24,6 +24,16 @@ export function initControls(a: TimeActions) {
   let paused = false;
   let speed = CONFIG.speed.default;
   let skipping = false;
+  /** Recent skip progress (time, fraction done), for the time-left estimate. */
+  let skipSamples: [number, number][] = [];
+  /** The time left shown: counts down by itself and drifts toward fresh estimates, so it's steady. */
+  let shownLeft: number | null = null, shownAt = 0;
+  const fmtLeft = (s: number) => {
+    s = Math.max(1, Math.round(s));
+    if (s < 60) return `${s} s left`;
+    if (s < 3600) return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s left`;
+    return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min left`;
+  };
   /** When the buttons last changed here; the worker's echo can lag behind. */
   let touched = 0;
 
@@ -95,7 +105,31 @@ export function initControls(a: TimeActions) {
         skipBar.style.width = `${(c.skip.done * 100).toFixed(1)}%`;
         skipPct.textContent = `${pct}%`;
         skipTitle.textContent = `Skipping ${c.skip.years.toLocaleString()} year${c.skip.years === 1 ? '' : 's'}`;
-        skipTo.textContent = String(c.year);
+        // Time left from the pace of the last half minute (a growing world slows as it goes),
+        // smoothed: the shown figure counts down on its own and moves a little toward each estimate.
+        const now = performance.now();
+        if (!skipSamples.length || c.skip.done < skipSamples[skipSamples.length - 1][1]) {
+          skipSamples = [];
+          shownLeft = null;
+        }
+        skipSamples.push([now, c.skip.done]);
+        while (skipSamples.length > 2 && now - skipSamples[0][0] > 30000) skipSamples.shift();
+        const [t0, d0] = skipSamples[0];
+        const rate = (c.skip.done - d0) / Math.max(1, now - t0);
+        if (rate > 0 && now - t0 > 1500) {
+          const est = (1 - c.skip.done) / rate / 1000;
+          if (shownLeft == null) shownLeft = est;
+          else {
+            const dt = (now - shownAt) / 1000;
+            shownLeft = Math.max(0, shownLeft - dt);
+            shownLeft += (est - shownLeft) * Math.min(1, dt * 0.08);
+          }
+          shownAt = now;
+        }
+        skipTo.textContent = shownLeft != null ? `${c.year} · ${fmtLeft(shownLeft)}` : String(c.year);
+      } else {
+        skipSamples = [];
+        shownLeft = null;
       }
       mode.textContent = c.holding
         ? 'loading'

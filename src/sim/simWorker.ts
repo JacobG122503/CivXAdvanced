@@ -4,17 +4,36 @@
  */
 import { Sim } from './sim';
 import type { AnyMsg } from '../shared/messages';
+import { Gazetteer } from '../world/gazetteer';
+import citiesUrl from '../data/cities.bin?url';
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 const sim = new Sim((msg, transfer) => ctx.postMessage(msg, transfer ?? []));
 
-ctx.onmessage = (e: MessageEvent<AnyMsg>) => {
+function run(m: AnyMsg) {
   try {
-    sim.handle(e.data);
+    sim.handle(m);
   } catch (err) {
     console.error(err);
     ctx.postMessage({ type: 'toast', kind: 'error', text: `Simulation error: ${(err as Error).message}` });
   }
+}
+
+// The world's cities come first: a save loaded before them would name its towns without them.
+let queue: AnyMsg[] | null = [];
+fetch(citiesUrl)
+  .then((r) => r.arrayBuffer())
+  .then((b) => sim.setGazetteer(new Gazetteer(b)))
+  .catch((err) => console.error('cities', err))
+  .finally(() => {
+    const q = queue!;
+    queue = null;
+    for (const m of q) run(m);
+  });
+
+ctx.onmessage = (e: MessageEvent<AnyMsg>) => {
+  if (queue) queue.push(e.data);
+  else run(e.data);
 };
 
 let last = performance.now();

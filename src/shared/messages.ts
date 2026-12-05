@@ -41,14 +41,11 @@ export interface StatsMsg {
   employment: number;
   avgAge: number;
   households: number;
-  activeRegions: number;
-  aggregateRegions: number;
-  knownRegions: number;
-  routeQueue: number;
-  cacheHit: number;
-  graphNodes: number;
-  interCityEdges: number;
-  tiles: number;
+  everLived: number;
+  generations: number;
+  countries: number;
+  towns: number;
+  favorites: number;
   stages: number[];
   history: { year: number; pop: number }[];
 }
@@ -72,7 +69,25 @@ export interface PersonRef {
   name: string;
   age?: number;
   alive: boolean;
+  sex?: 'M' | 'F';
+  /** Spawned by the player. */
+  spawned?: boolean;
+  fav?: boolean;
   note?: string;
+}
+
+/** A stretch of someone's day: minutes from midnight. */
+export interface DaySegment {
+  from: number;
+  to: number;
+  state: string;
+  label?: string;
+}
+
+export interface StoryLine {
+  date: string;
+  text: string;
+  refs?: PersonRef[];
 }
 
 export interface PersonInfo {
@@ -82,30 +97,211 @@ export interface PersonInfo {
   name: string;
   sex: 'M' | 'F';
   age: number;
+  ageDays: number;
   born: string;
+  bornIn: string;
   died?: string;
+  diedIn?: string;
+  birthdayIn?: number;
+  gen: number;
+  spawned: boolean;
+  custom: boolean;
+  favorite: boolean;
   stage?: string;
   state?: string;
+  /** What they're doing, in words. */
+  doing?: string;
+  /** What they do next, and when. */
+  next?: { text: string; at: string; inMin: number } | null;
+  /** Today's routine. */
+  day?: DaySegment[];
+  nowMin?: number;
+  /** "Town, Country". */
+  where?: string;
   region?: { id: number; label: string };
-  home?: { id: number; label: string };
-  work?: { id: number; label: string };
-  school?: { id: number; label: string };
+  home?: { id: number; label: string; pos?: [number, number] };
+  homeless?: boolean;
+  work?: { id: number; label: string; pos?: [number, number] };
+  school?: { id: number; label: string; pos?: [number, number] };
   destination?: string;
   eta?: string;
+  /** "Since 2031 · moved here for work". */
+  settled?: (string | PersonRef)[];
+  /** What they live on: "Wage", "Pension", "Partner's wage", ... */
+  income?: string;
   household: PersonRef[];
   partner: PersonRef | null;
+  partnerSince?: string;
+  latePartner?: PersonRef | null;
   parents: PersonRef[];
   children: PersonRef[];
   siblings: PersonRef[];
   grandparents: PersonRef[];
+  counts: { kids: number; grandkids: number; desc: number; livingDesc: number; siblings: number; moves: number; towns: number; ancestors: number; founders: number; yearsHere: number };
+  story: StoryLine[];
   path: Float64Array | null;
+  /** Where they are (or, off the map, where their routine has them). */
   pos: [number, number] | null;
+  /** Visible on the map right now. */
+  awake: boolean;
+}
+
+export interface TreeNode {
+  id: number;
+  first: string;
+  last: string;
+  sex: 'M' | 'F';
+  born: number;
+  died: number | null;
+  age: number;
+  spawned: boolean;
+  fav: boolean;
+  gen: number;
+  mother: number;
+  father: number;
+  partner: number;
+  kids: number[];
+}
+
+export interface FamilyTreeMsg {
+  type: 'familyTree';
+  root: number;
+  nodes: TreeNode[];
+}
+
+export interface FavoriteEntry extends PersonRef {
+  doing: string;
+  where: string;
+  pos: [number, number] | null;
+}
+
+export interface FavoritesMsg {
+  type: 'favorites';
+  list: FavoriteEntry[];
+}
+
+export interface PeopleMsg {
+  type: 'people';
+  seq: number;
+  q: string;
+  total: number;
+  list: FavoriteEntry[];
+}
+
+export interface ChronicleLine {
+  date: string;
+  parts: (string | PersonRef)[];
+  fav: boolean;
+  big: boolean;
+}
+
+export interface WorldStatsMsg {
+  type: 'worldStats';
+  date: string;
+  years: number;
+  living: number;
+  ever: number;
+  births: number;
+  deaths: number;
+  spawned: number;
+  households: number;
+  avgHousehold: number;
+  couples: number;
+  singles: number;
+  avgAge: number;
+  lifeExp: number;
+  employment: number;
+  unemployed: number;
+  students: number;
+  retired: number;
+  homeless: number;
+  stages: number[];
+  gens: { gen: number; count: number }[];
+  maxGen: number;
+  countries: { name: string; count: number; id: number }[];
+  nCountries: number;
+  towns: { name: string; country: string; count: number; id: number }[];
+  nTowns: number;
+  records: { label: string; ref?: PersonRef; value: string }[];
+  surnames: { name: string; count: number }[];
+  boys: { name: string; count: number }[];
+  girls: { name: string; count: number }[];
+  pyramid: number[];
+  history: { year: number; pop: number }[];
+  chronicle: ChronicleLine[];
+  favs: FavSummary;
+}
+
+/** Everyone the player has favourited, at a glance. */
+export interface FavSummary {
+  alive: number;
+  dead: number;
+  kids: number;
+  descendants: number;
+  livingDescendants: number;
+  avgAge: number;
+  couples: number;
+  towns: { name: string; country: string; count: number; id: number }[];
+  countries: number;
+  list: FavoriteEntry[];
+  news: ChronicleLine[];
+}
+
+/** One row of a place's people list. */
+export interface PlacePerson extends PersonRef {
+  role: string;
+  years: number;
+}
+
+/** A town (every region sharing its name in one country) or a whole country. */
+export interface PlaceStatsMsg {
+  type: 'placeStats';
+  kind: 'town' | 'country';
+  id: number;
+  name: string;
+  country: string;
+  countryId: number;
+  date: string;
+  regions: number;
+  pos: [number, number];
+  living: number;
+  households: number;
+  avgHousehold: number;
+  couples: number;
+  singles: number;
+  alone: number;
+  avgAge: number;
+  employment: number;
+  unemployed: number;
+  students: number;
+  retired: number;
+  homeless: number;
+  spawned: number;
+  bornHere: number;
+  homes: { cap: number; used: number };
+  jobs: { cap: number; used: number };
+  year: { births: number; deaths: number; inMig: number; outMig: number };
+  lastYear: { births: number; deaths: number; inMig: number; outMig: number };
+  stages: number[];
+  pyramid: number[];
+  gens: { gen: number; count: number }[];
+  history: { year: number; pop: number }[];
+  surnames: { name: string; count: number }[];
+  families: { lead: PersonRef; size: number; members: PersonRef[] }[];
+  people: PlacePerson[];
+  peopleTotal: number;
+  cameFrom: { name: string; count: number; id: number }[];
+  leftFor: { name: string; count: number; id: number }[];
+  towns: { name: string; count: number; id: number }[];
+  records: { label: string; ref?: PersonRef; value: string }[];
+  favorites: PersonRef[];
 }
 
 export interface RegionInfo {
   type: 'regionInfo';
   id: number;
   label: string;
+  country: string;
   state: string;
   pinned: boolean;
   loading: boolean;
@@ -124,6 +320,7 @@ export interface RegionInfo {
   history: number[];
   inflows: { label: string; count: number }[];
   outflows: { label: string; count: number }[];
+  surnames: { name: string; count: number }[];
 }
 
 export interface BuildingInfo {
@@ -137,6 +334,7 @@ export interface BuildingInfo {
   households: number;
   reserved: number;
   residents: PersonRef[];
+  workerRefs: PersonRef[];
   jobCap: number;
   workers: number;
   schoolCap: number;

@@ -10,7 +10,7 @@ import { idbDelete, idbGet, idbPut, SAVE_STORE } from './data/cache';
 import { buffersOf } from './data/parse';
 import { createMap, setLabels } from './render/map';
 import { KIND_COLORS, RenderState, STAGE_COLORS, STATE_COLORS } from './render/layers';
-import type { AnyMsg, ClockMsg, RegionsMsg, SnapshotMsg, StatsMsg , SkipSummaryMsg } from './shared/messages';
+import type { AnyMsg, ClockMsg, FamilyTreeMsg, FavoriteEntry, PeopleMsg, PersonRef, PlaceStatsMsg, RegionsMsg, SkipSummaryMsg, SnapshotMsg, StatsMsg, WorldStatsMsg } from './shared/messages';
 import { KIND_NAMES } from './shared/types';
 import { initControls } from './ui/controls';
 import { initHud } from './ui/hud';
@@ -19,6 +19,10 @@ import { initInspector, type Selection } from './ui/inspector';
 import { initDocks, initSpawn } from './ui/spawn';
 import { initLoading } from './ui/loading';
 import { worldOverview } from './ui/worldview';
+import { initTree } from './ui/tree';
+import { initPeoplePanel } from './ui/peoplePanel';
+import { initWorld } from './ui/world';
+import { parts } from './ui/people';
 
 const { map, overlay } = createMap(document.getElementById('map')!);
 const rs = new RenderState();
@@ -73,6 +77,23 @@ const inspector = initInspector({
     send({ type: 'follow', id });
     if (id != null && map.getZoom() < 15) map.easeTo({ zoom: 16 });
   },
+  find: (id, pos) => findPerson(id, pos),
+  favorite: (id, on) => send({ type: 'favorite', id, on }),
+  kill: (id) => {
+    if (followId === id) {
+      followId = null;
+      send({ type: 'follow', id: null });
+    }
+    send({ type: 'kill', id });
+  },
+  place: (id) => {
+    tree.close();
+    world.openPlace('town', id);
+  },
+  tree: (id) => {
+    world.close();
+    tree.open(id);
+  },
   pin: (id, pinned) => send({ type: 'pin', id, pinned }),
   flyTo: (pos, zoom) => map.flyTo({ center: pos, zoom: zoom ?? map.getZoom(), duration: 1200 }),
   close: () => select(null),
@@ -88,8 +109,61 @@ const inspector = initInspector({
 });
 loader.postMessage({ type: 'edits', edits: buildingEdits });
 
+/** Follow someone and go to them: where they are on the map, or where their day has them. */
+function findPerson(id: number, pos: [number, number] | null) {
+  followId = id;
+  inspector.setFollowed(id);
+  send({ type: 'follow', id });
+  const i = rs.snapshot ? rs.snapshot.ids.indexOf(id) : -1;
+  const at: [number, number] | null = i >= 0 && rs.snapshot ? [rs.snapshot.pos[i * 2], rs.snapshot.pos[i * 2 + 1]] : pos;
+  if (at) {
+    flyingUntil = performance.now() + 1700;
+    map.flyTo({ center: at, zoom: Math.max(16.5, map.getZoom()), duration: 1600 });
+  }
+}
+/** While flying to someone, following doesn't pull the camera. */
+let flyingUntil = 0;
+
+const tree = initTree({
+  select: (id) => select({ kind: 'person', id }),
+  request: (id) => send({ type: 'familyTree', id }),
+});
+const people = initPeoplePanel({
+  go: (e: FavoriteEntry) => {
+    select({ kind: 'person', id: e.id });
+    if (e.alive) findPerson(e.id, e.pos);
+  },
+  favorite: (id, on) => send({ type: 'favorite', id, on }),
+  refresh: () => send({ type: 'favorites' }),
+  search: (q, seq) => send({ type: 'searchPeople', q, seq }),
+});
+const world = initWorld({
+  request: () => send({ type: 'worldStats' }),
+  requestPlace: (kind, id, q, limit, sort) => send({ type: 'placeStats', kind, id, q, limit, sort }),
+  selectPerson: (id) => select({ kind: 'person', id }),
+  selectRegion: (id) => select({ kind: 'region', id }),
+  flyTo: (pos) => map.flyTo({ center: pos, zoom: Math.max(12, map.getZoom()), duration: 1600 }),
+  searchPeople: (q) => people.search(q),
+});
+
+/** A favourite's news, as it happens: names are clickable. */
+function note(ps: (string | PersonRef)[]) {
+  const box = document.getElementById('toasts')!;
+  const t = document.createElement('div');
+  t.className = 'toast note';
+  t.innerHTML = `<i class="heart">♥</i> ${parts(ps)}`;
+  t.onclick = (e) => {
+    const a = (e.target as HTMLElement).closest('[data-person]') as HTMLElement | null;
+    if (a) select({ kind: 'person', id: +a.dataset.person! });
+  };
+  box.appendChild(t);
+  while (box.children.length > 5) box.firstChild!.remove();
+  setTimeout(() => t.remove(), 7000);
+}
+
 function select(s: Selection) {
   selection = s;
+  tree.setSelected(s?.kind === 'person' ? s.id : null);
   rs.personPath = null;
   rs.personPos = null;
   rs.selectedBuilding = null;
@@ -141,16 +215,6 @@ function modal(title: string, body: string, buttons: { label: string; primary?: 
   m.classList.remove('hidden');
 }
 
-function loadingText(): string {
-  if (!loading.size) return '';
-  const entries = [...loading];
-  const [k, v] = entries.find(([, t]) => t !== 'queued') ?? entries[0];
-  const what = k.startsWith('region') ? 'region' : 'inter-city roads';
-  return `Loading ${what}: ${v}${loading.size > 1 ? ` (+${loading.size - 1} queued)` : ''}`;
-}
-function refreshLoading() {
-  document.getElementById('loading')!.textContent = loadScreen.active ? '' : loadingText();
-}
 setInterval(() => loadScreen.render(!picking && starting), 250);
 
 // Layer toggles and legend, remembered across launches.
@@ -390,7 +454,7 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       const s = m as SnapshotMsg & { follow: [number, number] | null };
       rs.setSnapshot(s);
       if (followId != null && s.follow) {
-        map.setCenter(s.follow);
+        if (performance.now() > flyingUntil) map.setCenter(s.follow);
         rs.personPos = s.follow;
       } else if (selection?.kind === 'person') {
         const id = selection.id;
@@ -406,6 +470,28 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       break;
     case 'stats':
       hud.update(m as StatsMsg);
+      people.setCount((m as StatsMsg).favorites);
+      break;
+    case 'familyTree':
+      tree.show(m as FamilyTreeMsg);
+      break;
+    case 'favorites':
+      people.favorites(m.list as FavoriteEntry[]);
+      break;
+    case 'people':
+      people.results(m as PeopleMsg);
+      break;
+    case 'placeStats':
+      world.place(m as PlaceStatsMsg);
+      break;
+    case 'worldStats':
+      world.update(m as WorldStatsMsg);
+      break;
+    case 'note':
+      note(m.parts);
+      break;
+    case 'spawned':
+      if (m.ids?.length === 1) select({ kind: 'person', id: m.ids[0] });
       break;
     case 'regions':
       rs.regionMsg = m as RegionsMsg;
@@ -415,7 +501,6 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       dropped.delete(m.id);
       loadScreen.queued(m.id);
       loading.set(`region:${m.id}`, 'queued');
-      refreshLoading();
       loader.postMessage({ type: 'load', kind: 'region', id: m.id, bbox: m.bbox });
       break;
     case 'prefetch':
@@ -423,7 +508,6 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       break;
     case 'needTile':
       loading.set(`tile:${m.id}`, 'queued');
-      refreshLoading();
       loader.postMessage({ type: 'load', kind: 'tile', id: m.id, bbox: m.bbox });
       break;
     case 'regionActivated':
@@ -438,7 +522,7 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       break;
     case 'personInfo':
       if (selection?.kind === 'person' && selection.id === m.id) {
-        if (m.missing) inspector.missing('Moved to an aggregate region');
+        if (m.missing) inspector.missing('');
         else {
           inspector.show(m as never);
           rs.personPath = m.path ?? null;
@@ -462,7 +546,12 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       saveWaiters = [];
       const done = () => waiters.forEach((w) => w());
       if (m.gen !== gen || !live) done();
-      else idbPut(SAVE_STORE, 'world', saveBlob(m.data)).then(done);
+      else {
+        idbPut(SAVE_STORE, 'world', saveBlob(m.data)).then(() => {
+          if (saveAsked) lastSaveMs = performance.now() - saveAsked;
+          done();
+        });
+      }
       break;
     }
     case 'loaded':
@@ -490,12 +579,10 @@ loader.onmessage = (e: MessageEvent<AnyMsg>) => {
         loading.set(key, m.text);
         if (m.kind === 'region' && !dropped.has(m.id)) loadScreen.status(m.id, m.stage, m.text, m.done, m.total);
       }
-      refreshLoading();
       break;
     case 'loaded':
       loading.delete(key);
       if (m.kind === 'region') loadScreen.finish(m.id);
-      refreshLoading();
       if (m.kind === 'region') {
         rs.addRegion(m.render);
         send({ type: 'regionData', payload: m.sim }, buffersOf(m.sim));
@@ -508,9 +595,7 @@ loader.onmessage = (e: MessageEvent<AnyMsg>) => {
     case 'failed':
       loading.delete(key);
       if (m.kind === 'region') loadScreen.finish(m.id);
-      refreshLoading();
       send({ type: m.kind === 'region' ? 'regionFailed' : 'tileFailed', id: m.id, reason: m.reason });
-      if (m.kind === 'tile') toast(`Inter-city tile failed: ${m.reason}`, 'warn');
       break;
   }
 };
@@ -572,8 +657,24 @@ setInterval(() => {
   else send({ type: 'inspectBuilding', id: selection.id });
 }, 1000);
 
-// The world is saved continuously, and once more when the window closes (electron/main.ts).
-setInterval(() => void saveNow(), 15000);
+// The world is saved continuously, and once more when the window closes (electron/main.ts). A big
+// world takes a while to write, so it's saved less often (never more than 5% of the time), and not
+// while skipping years (the skip saves when it ends).
+let lastSaveMs = 0, saveAsked = 0, lastSaveAt = performance.now(), wasSkipping = false;
+setInterval(() => {
+  const skipping = document.getElementById('skipscreen')?.classList.contains('hidden') === false;
+  const now = performance.now();
+  if (skipping) {
+    wasSkipping = true;
+    return;
+  }
+  if (wasSkipping || now - lastSaveAt >= Math.max(15000, lastSaveMs * 20)) {
+    wasSkipping = false;
+    lastSaveAt = now;
+    saveAsked = now;
+    void saveNow();
+  }
+}, 1000);
 
 function frame() {
   if (dirty) {
@@ -607,4 +708,4 @@ map.once('load', async () => {
 });
 
 // Debug handle; the window's close handler calls saveNow().
-(window as unknown as { worldSim: unknown }).worldSim = { map, rs, send, saveNow, loading };
+(window as unknown as { worldSim: unknown }).worldSim = { map, rs, send, saveNow, loading, select };
