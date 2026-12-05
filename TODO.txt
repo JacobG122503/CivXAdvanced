@@ -1,0 +1,8 @@
+
+
+
+
+TODO
+- Add car animation for when people in cars 
+- Same for planes (can rip some logic from FlightX if needed)
+- Needs to be whole economy system, town cant survie without food or workers, people need to eat food, people need money to work, have household income etc etc etc. Can see peoples income if they go broke theyre homeless. Must need to add college system most likely as well as people need to go to college to get better jobs and everything. Needs to be deep so I can see bunhc of stats for these lil people too.
