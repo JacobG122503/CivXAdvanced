@@ -14,6 +14,7 @@
  * costs more when few people there grow, sell or cook it (it has to come from further away), and
  * its people die sooner when few work in health care.
  */
+import { devLevel } from './land';
 import { CONFIG } from '../config';
 import { SECTOR, N_SECTORS } from '../shared/types';
 import { YEAR_DAYS } from './clock';
@@ -259,7 +260,8 @@ export function econOf(sim: Sim, r: Region | undefined): Econ {
   if (r.econ) return r.econ;
   const ci = sim.countryOf(r);
   const code = ci >= 0 && sim.gaz ? sim.gaz.codes[ci].toUpperCase() : '';
-  const g = Math.min(110, GDP[code] ?? 20) / 85;
+  // A world built from scratch: the wealth of the land it began in, as far as each town has come.
+  const g = sim.land ? (Math.min(110, GDP[sim.land.code] ?? 20) / 85) * devLevel(sim.land.townPop(r)) : Math.min(110, GDP[code] ?? 20) / 85;
   // The bigger the place, the dearer the homes (a village 0.6, a city of a million 1.2).
   const pop = Math.max(r.placePop, 1);
   const city = Math.max(0.6, Math.min(1.45, 0.6 + 0.2 * Math.log10(pop / 1000 + 1) * 1.5));

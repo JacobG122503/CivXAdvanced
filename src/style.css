@@ -326,6 +326,10 @@ body:has(#inspector:not(.hidden):not(.collapsed)) #treeview { right: 362px; }
 #pick-results button { text-align: left; white-space: normal; border-radius: 0; border-width: 0 0 1px; background: rgba(0, 0, 0, 0.3); }
 #pick-choice { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
 #pick-go { font-size: 14px; padding: 7px 14px; }
+.seg { display: flex; gap: 0; }
+.seg button { flex: 1; border-radius: 0; }
+.seg button:first-child { border-radius: 6px 0 0 6px; }
+.seg button:last-child { border-radius: 0 6px 6px 0; }
 body.picking #tools, body.picking #hud, body.picking #inspector, body.picking .topbtns, body.picking #world, body.picking #treeview, body.picking #people, body.picking #topbar .time, body.picking #topbar .clock, body.picking #topbar .skip { display: none; }
 body.picking #map { cursor: crosshair; }
 

@@ -25,6 +25,7 @@ import { chooseMode, HOW, makePlan, MODE as TRAVEL, planPos } from './travel';
 import { joinBusiness } from './business';
 import type { Person } from './person';
 import type { Sim } from './sim';
+import { TRAIT } from './traits';
 
 const M = CONFIG.migration;
 const NEAR_KM = 40;
@@ -149,6 +150,7 @@ function pickBand(sim: Sim, unit: Person[], pressured: boolean): Band {
 
 /** Where a household leaving `from` goes; null if nowhere suitable was found. */
 export function chooseDestination(sim: Sim, from: Region, unit: Person[], pressured: boolean, why = 0): Region | null {
+  if (sim.land) return scratchDestination(sim, from, unit, why);
   const g = sim.gaz;
   const lng = from.placeLng, lat = from.placeLat;
   // Work and city life draw people to big places; retirement to small ones.
@@ -199,6 +201,27 @@ export function chooseDestination(sim: Sim, from: Region, unit: Person[], pressu
     if (dest && dest !== from && dest.vacancy >= 1 && letIn(sim, from, dest, unit, why)) return dest;
   }
   return null;
+}
+
+/**
+ * A world built from scratch: a town with room nearby, or (now and then, more for the adventurous,
+ * the young and anyone with nowhere else to go) a new town of their own.
+ */
+function scratchDestination(sim: Sim, from: Region, unit: Person[], why: number): Region | null {
+  const lead = unit[0];
+  const cands = pullWeights(sim, from);
+  let odds = 0.015;
+  if (lead.traits & TRAIT.ADVENTUROUS) odds *= 3;
+  if (lead.traits & TRAIT.HOMEBODY) odds *= 0.3;
+  if (why === WHY.FRESH || why === WHY.HOME || why === WHY.WORK) odds *= 2;
+  if (lead.ageYears(sim.clock.day) >= 55) odds *= 0.3;
+  if (!cands.length) odds = Math.max(odds, 0.12);
+  if (sim.rng.chance(Math.min(1, odds))) {
+    const r = sim.land!.foundFor(unit, from);
+    if (r) return r;
+  }
+  const pick = weighted(sim, cands);
+  return pick && pick.r !== from && pick.r.vacancy >= 1 ? pick.r : null;
 }
 
 /**

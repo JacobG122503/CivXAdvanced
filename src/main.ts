@@ -8,7 +8,7 @@ import './style.css';
 import { CONFIG } from './config';
 import { idbDelete, idbGet, idbPut, SAVE_STORE } from './data/cache';
 import { buffersOf } from './data/parse';
-import { createMap, setLabels } from './render/map';
+import { createMap, setBasemap, setLabels } from './render/map';
 import { KIND_COLORS, RenderState, STAGE_COLORS, STATE_COLORS } from './render/layers';
 import type { AnyMsg, ClockMsg, FamilyTreeMsg, FavoriteEntry, PeopleMsg, PersonRef, PlaceStatsMsg, RegionsMsg, SkipSummaryMsg, SnapshotMsg, StatsMsg, WorldStatsMsg } from './shared/messages';
 import { KIND_NAMES } from './shared/types';
@@ -39,6 +39,24 @@ let live = false;
 let gen = 0;
 let saveWaiters: (() => void)[] = [];
 let pendingCamera: { center: [number, number]; zoom: number } | null = null;
+/** Which world: the real map, or one built from scratch. Each keeps its own save. */
+type Mode = 'real' | 'scratch';
+let mode: Mode = localStorage.getItem('ws.mode') === 'scratch' ? 'scratch' : 'real';
+const saveKey = (m: Mode = mode) => (m === 'scratch' ? 'scratch' : 'world');
+function setMode(m: Mode) {
+  mode = m;
+  localStorage.setItem('ws.mode', m);
+  rs.scratch = m === 'scratch';
+  // Each world keeps its own building-type toggles.
+  rs.toggles.kinds = kindPrefs[m];
+  kindChips.forEach((b, k) => b.classList.toggle('off', !rs.toggles.kinds[k]));
+  rs.refreshBuildingColors();
+  if (map.isStyleLoaded()) setBasemap(map, m === 'scratch');
+  if (m === 'real' && map.isStyleLoaded()) setLabels(map, layerPrefs.labels);
+  document.getElementById('switch-mode')!.textContent = m === 'scratch' ? 'Real world' : 'From scratch';
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#pick-mode button')) b.classList.toggle('on', b.dataset.mode === m);
+  dirty = true;
+}
 const loading = new Map<string, string>();
 const send = (m: AnyMsg, transfer: Transferable[] = []) => sim.postMessage(m, transfer);
 
@@ -230,7 +248,18 @@ try {
 } catch {
   /* defaults */
 }
-const saveLayers = () => localStorage.setItem(LAYERS_KEY, JSON.stringify({ ...rs.toggles, ...layerPrefs }));
+const kindPrefs: Record<Mode, boolean[]> = { real: rs.toggles.kinds, scratch: [true, true, true, true, true, true] };
+try {
+  const k = JSON.parse(localStorage.getItem('ws.kinds.scratch') ?? 'null');
+  if (Array.isArray(k)) kindPrefs.scratch = kindPrefs.scratch.map((v, i) => (typeof k[i] === 'boolean' ? k[i] : v));
+} catch {
+  /* defaults */
+}
+const kindChips: HTMLButtonElement[] = [];
+const saveLayers = () => {
+  localStorage.setItem(LAYERS_KEY, JSON.stringify({ ...rs.toggles, kinds: kindPrefs.real, ...layerPrefs }));
+  localStorage.setItem('ws.kinds.scratch', JSON.stringify(kindPrefs.scratch));
+};
 const kindBox = document.getElementById('kind-toggles')!;
 KIND_NAMES.forEach((name, k) => {
   const c = KIND_COLORS[k];
@@ -246,6 +275,7 @@ KIND_NAMES.forEach((name, k) => {
     dirty = true;
   };
   kindBox.appendChild(b);
+  kindChips.push(b);
 });
 const bindCheck = (id: string, initial: boolean, set: (v: boolean) => void) => {
   const el = document.getElementById(id) as HTMLInputElement;
@@ -263,7 +293,10 @@ bindCheck('t-roads', tg.roads, (v) => (tg.roads = v));
 bindCheck('t-intercity', tg.interCity, (v) => (tg.interCity = v));
 bindCheck('t-markers', tg.markers, (v) => (tg.markers = v));
 bindCheck('t-flows', tg.flows, (v) => (tg.flows = v));
-bindCheck('t-labels', layerPrefs.labels, (v) => setLabels(map, (layerPrefs.labels = v)));
+bindCheck('t-labels', layerPrefs.labels, (v) => {
+  layerPrefs.labels = v;
+  if (mode === 'real') setLabels(map, v);
+});
 const colorBy = document.getElementById('color-by') as HTMLSelectElement;
 function drawLegend() {
   const byState = rs.toggles.colorBy === 'state';
@@ -293,6 +326,34 @@ document.getElementById('new-world')!.onclick = () =>
     { label: 'Cancel', run: () => {} },
     { label: 'Clear', primary: true, run: () => startPicker() },
   ]);
+// The other world: this one is saved, the other resumes where it was left (or begins).
+document.getElementById('switch-mode')!.onclick = async () => {
+  await saveNow();
+  const next: Mode = mode === 'scratch' ? 'real' : 'scratch';
+  setMode(next);
+  const saved = await idbGet<string | Record<string, unknown>>(SAVE_STORE, saveKey(next));
+  if (!saved) return startPicker(false);
+  try {
+    loadWorld(typeof saved === 'string' ? JSON.parse(saved) : (saved as never));
+  } catch {
+    startPicker(false);
+  }
+};
+for (const b of document.querySelectorAll<HTMLButtonElement>('#pick-mode button'))
+  b.onclick = () => {
+    const m = b.dataset.mode as Mode;
+    if (m === mode) return;
+    setMode(m);
+    // The other world may already exist: resume it.
+    idbGet<string | Record<string, unknown>>(SAVE_STORE, saveKey(m)).then((saved) => {
+      if (!saved || !picking || mode !== m) return;
+      try {
+        loadWorld(typeof saved === 'string' ? JSON.parse(saved) : (saved as never));
+      } catch {
+        /* stay on the picker */
+      }
+    });
+  };
 
 // Place search (Nominatim).
 const search = document.getElementById('search') as HTMLInputElement;
@@ -327,14 +388,16 @@ const pickResults = document.getElementById('pick-results')!;
 const pickChoice = document.getElementById('pick-choice')!;
 let pickName = '';
 
-/** Clear the world and ask where the next one begins. */
-function startPicker() {
+/** Clear the world and ask where the next one begins (wiping this mode's save unless `wipe` is false). */
+function startPicker(wipe = true) {
   picking = true;
   live = false;
   gen++;
   worldStart = null;
-  idbDelete(SAVE_STORE, 'world');
-  idbDelete(SAVE_STORE, 'world-meta');
+  if (wipe) {
+    idbDelete(SAVE_STORE, saveKey());
+    if (mode === 'real') idbDelete(SAVE_STORE, 'world-meta');
+  }
   send({ type: 'clear' });
   loader.postMessage({ type: 'prefetch', regions: [] });
   rs.clearAll();
@@ -413,7 +476,7 @@ function newWorld(center: [number, number]) {
   live = true;
   rs.clearAll();
   select(null);
-  send({ type: 'newWorld', center });
+  send({ type: 'newWorld', center, mode });
   map.jumpTo({ center, zoom: CONFIG.startZoom });
   sendView();
 }
@@ -423,6 +486,7 @@ function loadWorld(data: Record<string, unknown> & { ui?: { camera?: { center: [
   select(null);
   pendingCamera = data.ui?.camera ?? null;
   worldStart = data.ui?.start ?? data.ui?.camera?.center ?? null;
+  setMode(data.mode === 'scratch' ? 'scratch' : 'real');
   picking = false;
   live = true;
   document.body.classList.remove('picking');
@@ -441,7 +505,7 @@ function saveNow(): Promise<void> {
 
 function saveBlob(data: Record<string, unknown>) {
   const c = map.getCenter();
-  return { ...data, ui: { camera: { center: [c.lng, c.lat], zoom: map.getZoom() }, start: worldStart }, savedAt: new Date().toISOString() };
+  return { ...data, mode, ui: { camera: { center: [c.lng, c.lat], zoom: map.getZoom() }, start: worldStart }, savedAt: new Date().toISOString() };
 }
 
 // ---------------------------------------------------------------- sim worker
@@ -508,6 +572,14 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       break;
     case 'regionActivated':
       break;
+    case 'regionRender':
+      rs.addRegion(m.payload);
+      dirty = true;
+      break;
+    case 'tileRender':
+      rs.tiles.set(m.payload.tileId, m.payload);
+      dirty = true;
+      break;
     case 'regionDeactivated':
       rs.removeRegion(m.id);
       loader.postMessage({ type: 'cancel', kind: 'region', id: m.id });
@@ -539,9 +611,11 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       const waiters = saveWaiters;
       saveWaiters = [];
       const done = () => waiters.forEach((w) => w());
-      if (m.gen !== gen || !live) done();
+      // A save of the other world (from before a switch) never lands in this one's slot.
+      const kind: Mode = m.data?.mode === 'scratch' ? 'scratch' : 'real';
+      if (m.gen !== gen || !live || kind !== mode) done();
       else {
-        idbPut(SAVE_STORE, 'world', saveBlob(m.data)).then(() => {
+        idbPut(SAVE_STORE, saveKey(kind), saveBlob(m.data)).then(() => {
           if (saveAsked) lastSaveMs = performance.now() - saveAsked;
           done();
         });
@@ -692,10 +766,11 @@ const loadWatchdog = setTimeout(() => {
 
 map.once('load', async () => {
   setLabels(map, layerPrefs.labels);
+  setMode(mode);
   clearTimeout(loadWatchdog);
   sessionStorage.removeItem('ws.reloaded');
-  const saved = await idbGet<string | Record<string, unknown>>(SAVE_STORE, 'world');
-  if (!saved) return startPicker();
+  const saved = await idbGet<string | Record<string, unknown>>(SAVE_STORE, saveKey());
+  if (!saved) return startPicker(false);
   try {
     loadWorld(typeof saved === 'string' ? JSON.parse(saved) : (saved as never));
   } catch {
