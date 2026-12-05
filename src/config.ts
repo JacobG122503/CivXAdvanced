@@ -84,8 +84,10 @@ export const CONFIG = {
   migration: {
     /** Yearly chance a young adult moves away even without pressure. */
     baseRateYearly: 0.006,
-    /** Monthly chance an adult under pressure (homeless, long unemployed, stuck at home) leaves. */
+    /** Monthly chance a homeless adult leaves town. */
     pushMonthly: 0.25,
+    /** Monthly chance an adult long out of work (or stuck at their parents') leaves: about 30% a year. */
+    jobPushMonthly: 0.03,
     /** Gravity: weight falls by 1/e every this many km. */
     decayKm: 18,
     /** Only regions within this distance are considered. */

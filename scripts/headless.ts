@@ -14,6 +14,7 @@ import { Sim } from '../src/sim/sim';
 import { DAY, YEAR_DAYS } from '../src/sim/clock';
 import { MODE } from '../src/world/roadGraph';
 import { FLAG } from '../src/sim/registry';
+import { econStats } from '../src/sim/economy';
 import type { AnyMsg } from '../src/shared/messages';
 
 const [regionFile, tileFile, yearsArg, seedArg] = process.argv.slice(2);
@@ -117,6 +118,16 @@ for (let y = 1; y <= years; y++) {
       `  25+: ${((partnered / Math.max(1, grown.length)) * 100).toFixed(0)}% partnered, ${((married / Math.max(1, grown.length)) * 100).toFixed(0)}% married; wives with a new name ${tookName}/${wives.length}; ` +
         `so far ${tl.couples} couples, ${tl.weddings} weddings, ${tl.divorces} divorces, ${tl.breakUps} break-ups`,
     );
+    const e = econStats(sim, sim.alive);
+    const k = (v: number) => `${Math.round(v / 1000)}k`;
+    console.log(
+      `  money: working ${e.working}/${e.adults - e.retired} (unemp ${e.unemployed}, college ${e.studying}), median wage ${k(e.medianWage)}, income ${k(e.medianIncome)}, ` +
+        `worth p10/50/90/99 ${e.wealth.filter((_, i) => i !== 1 && i !== 3).map(k).join('/')}, gini ${e.gini.toFixed(2)}, ` +
+        `25+ edu ${e.edu.map((v) => ((v / Math.max(1, e.edu.reduce((a, b) => a + b, 0))) * 100).toFixed(0) + '%').join('/')}, ` +
+        `homeless ${e.homeless}, hungry ${e.hungry}, poor ${e.poor}, homes own/mortgage/rent ${e.owners}/${e.mortgaged}/${e.renters}, ` +
+        `grads ${tl.graduates}, evictions ${tl.evictions}, bought ${tl.homesBought}, laid off ${tl.layoffs}; food x${r.foodPrice.toFixed(2)} supply ${r.foodSupply.toFixed(2)} care ${r.healthCare.toFixed(2)}`,
+    );
+    console.log('  jobs: ' + e.jobs.slice(0, 8).map((j) => `${j.title} ${j.count} (${k(j.wage)})`).join(', '));
   }
 }
 for (const e of sim.chronicle.slice(-12)) console.log('  chronicle:', e.parts.map((x) => (typeof x === 'number' ? sim.reg.name(x) : x)).join(''));

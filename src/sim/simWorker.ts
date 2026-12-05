@@ -59,11 +59,14 @@ function loop() {
       lastClock = now;
       sim.postClock();
     }
-    if (now - lastStats > 500) {
+    // While skipping, only the progress goes out: the skip screen covers the rest, and counting a
+    // big world for the stats and the map takes time the skip can use.
+    const skipping = sim.isFast();
+    if (now - lastStats > 500 && !skipping) {
       lastStats = now;
       sim.postStats();
     }
-    if (now - lastRegions > 1000) {
+    if (now - lastRegions > 1000 && !skipping) {
       lastRegions = now;
       sim.postRegions();
     }

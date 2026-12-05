@@ -16,6 +16,16 @@ export class Household {
   fromLng = 0;
   fromLat = 0;
   why = 0;
+  /** Rents (0), owns with a mortgage (1) or owns outright (2); the price paid and what's owed. */
+  tenure = 0;
+  price = 0;
+  mortgage = 0;
+  /** Day the budget last ran; months behind on rent; share of food needs met last time. */
+  lastBudget = 0;
+  arrears = 0;
+  fed = 1;
+  /** Money left with nobody to take it (an empty household's sale). */
+  estate = 0;
 
   constructor(public id: number) {}
 }

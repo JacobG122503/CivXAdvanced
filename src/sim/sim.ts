@@ -10,9 +10,9 @@ import { CONFIG } from '../config';
 import { fastDist, haversine } from '../shared/geo';
 import type {
   AnyMsg, BuildingInfo, ClockMsg, DaySegment, FamilyTreeMsg, FavoriteEntry, PersonInfo, PersonRef, RegionInfo, RegionsMsg, StatsMsg,
-  FavSummary, PlacePerson, PlaceStatsMsg, StoryLine, TreeNode, WorldStatsMsg,
+  EconSummary, FavSummary, PlacePerson, PlaceStatsMsg, StoryLine, TreeNode, WorldStatsMsg,
 } from '../shared/messages';
-import { KIND_NAMES, ROLE, STATES, type RegionSimPayload, type TilePayload } from '../shared/types';
+import { KIND_NAMES, ROLE, SECTOR_NAMES, STATES, type RegionSimPayload, type TilePayload } from '../shared/types';
 import { pathPos, Router } from '../path/router';
 import { Building, buildingsFromPayload } from '../world/buildings';
 import type { Gazetteer } from '../world/gazetteer';
@@ -25,7 +25,7 @@ import { Clock, DAY, YEAR_DAYS } from './clock';
 import { BINS, familiesFromCohort, placeFamilies } from './families';
 import { Household } from './household';
 import { die, ensureAssignments, lifeCheck, movingUnit } from './lifecycle';
-import { arriveHousehold, checkTransit, relocate, transitPos, whyText, WHY } from './migration';
+import { arriveHousehold, beginMigration, checkTransit, relocate, transitPos, whyText, WHY } from './migration';
 import { familyName, firstName, namesAt, pickPool, surnameFor, type NameMix } from './names';
 import { Person, stageFor } from './person';
 import { ALIVE, EV, FLAG, Registry, UNKNOWN } from './registry';
@@ -33,6 +33,10 @@ import { Rng } from './rng';
 import { goalFor } from './schedule';
 import { classifyAs } from '../data/tags';
 import { startTally, summarize, type Tally } from './summary';
+import {
+  budgetOf, canAfford, EDU, EDU_NAMES, econOf, estimateIncome, sectorNeed, econStats, householdCash, initPerson, JOBS, jobTitle, sellHome, TENURE, townEconomy, townRent, working,
+  type EconStats,
+} from './economy';
 
 type Post = (msg: AnyMsg, transfer?: Transferable[]) => void;
 
@@ -62,6 +66,8 @@ interface RoleIndex {
   work: GridIndex;
   school: GridIndex;
   leisure: GridIndex;
+  /** Universities with seats. */
+  college: GridIndex;
 }
 
 /** Where a building is and what it's called, kept while its town isn't loaded but people use it. */
@@ -123,6 +129,12 @@ const fmtTime = (minute: number) => {
   const h = Math.floor(m / 60);
   return `${h % 12 || 12}:${String(m % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
 };
+
+/** "a nurse", "an engineer". */
+export function article(title: string) {
+  const t = title.toLowerCase();
+  return `${/^[aeiou]/.test(t) ? 'an' : 'a'} ${t}`;
+}
 
 /** "grandchild", "great-grandchild", "great-great-grandchild"... for n generations down. */
 function descWord(n: number) {
@@ -249,6 +261,7 @@ export class Sim {
     const r = this.regions.get(regionId);
     if (r) r.everPopulated = true;
     if (s.flags && s.flags & FLAG.FAVORITE) this.favs.add(id);
+    initPerson(this, p, p.ageYears(this.clock.day));
     this.refreshAwake(p);
     return p;
   }
@@ -300,6 +313,7 @@ export class Sim {
 
   newHousehold(): Household {
     const h = new Household(this.nextHouseholdId++);
+    h.lastBudget = this.clock.day;
     this.households.set(h.id, h);
     return h;
   }
@@ -312,6 +326,12 @@ export class Sim {
     if (!hh) return;
     hh.members.delete(p.id);
     if (hh.members.size === 0) {
+      // The last one out sells the home (and keeps the proceeds).
+      if (hh.tenure !== TENURE.RENT) {
+        p.cash += hh.price * 0.97 - hh.mortgage;
+        hh.tenure = TENURE.RENT;
+        hh.price = hh.mortgage = 0;
+      }
       if (hh.reservedHome != null) {
         const b = this.buildings.get(hh.reservedHome);
         if (b) b.reserved = Math.max(0, b.reserved - 1);
@@ -328,6 +348,8 @@ export class Sim {
    * isn't loaded the building can stay unknown until it loads.
    */
   placeHousehold(hh: Household, regionId: number | null, homeId: number | null) {
+    // Leaving a home they own (for another, another town, or the street): it's sold.
+    if (hh.tenure !== TENURE.RENT && (regionId !== hh.regionId || regionId == null || (hh.homeId != null && homeId != null && homeId !== hh.homeId))) sellHome(this, hh);
     if (hh.homeId != null) {
       const b = this.buildings.get(hh.homeId);
       if (b) {
@@ -537,11 +559,22 @@ export class Sim {
     let room = false;
     for (const r of this.regions.active()) if (r.detail && r.jobCap - r.occJobs > 0) room = true;
     if (!room) return null;
-    const ids = this.roleIdx.work.kNearest(lng, lat, CONFIG.life.jobRadius, 5, (id) => {
+    const ids = this.roleIdx.work.kNearest(lng, lat, CONFIG.life.jobRadius, 14, (id) => {
       const b = this.buildings.get(id);
       return !!b && b.jobsFree > 0;
     });
-    return ids.length ? this.buildings.get(ids[this.rng.int(ids.length)])! : null;
+    if (!ids.length) return null;
+    // Among the nearby openings, the trades the town is short of pull hardest.
+    const r = this.regions.at(lng, lat);
+    let total = 0;
+    const w = ids.map((id) => {
+      const v = sectorNeed(r, this.buildings.get(id)!.sector) ** 2;
+      total += v;
+      return v;
+    });
+    let u = this.rng.next() * total;
+    for (let i = 0; i < ids.length; i++) if ((u -= w[i]) <= 0) return this.buildings.get(ids[i])!;
+    return this.buildings.get(ids[ids.length - 1])!;
   }
 
   findSchool(lng: number, lat: number): Building | null {
@@ -552,6 +585,135 @@ export class Sim {
       return !!b && b.seatsFree > 0;
     });
     return id != null ? this.buildings.get(id)! : null;
+  }
+
+  /** The nearest university with a free seat within 40 km. */
+  findCollege(lng: number, lat: number): Building | null {
+    if (!this.roleIdx) return null;
+    const [id] = this.roleIdx.college.kNearest(lng, lat, 40000, 1, (id) => {
+      const b = this.buildings.get(id);
+      return !!b && b.collegeCap - b.students.size > 0;
+    });
+    return id != null ? this.buildings.get(id)! : null;
+  }
+
+  /**
+   * Where someone goes to college: a university on the map near home; else their own town if it's
+   * big enough to have one (about 40,000 people) or a city within 50 km; else (young and free to
+   * go) a move to a city with one.
+   */
+  private collegeNear = new Map<number, number>();
+  private collegeFar = new Map<number, number>();
+  collegeFor(p: Person): { label: string; building?: number; moveTo?: Region } {
+    const pos = this.homePos(p);
+    if (p.aslot >= 0) {
+      const u = this.findCollege(pos[0], pos[1]);
+      if (u) return { label: u.name ?? `University in ${this.label(this.regions.get(u.regionId)!)}`, building: u.id };
+    }
+    const r = this.regions.get(p.regionId);
+    const g = this.gaz;
+    if (r && r.placePop >= 40000) return { label: `University of ${this.label(r)}` };
+    // A big city within 50 km (the same for a whole town, kept).
+    let near = this.collegeNear.get(r ? r.id : -1);
+    if (near == null) {
+      near = -1;
+      if (g) {
+        g.within(pos[0], pos[1], 50, (i) => {
+          if (g.pop[i] >= 100000 && (near! < 0 || g.pop[i] > g.pop[near!])) near = i;
+        });
+      }
+      if (r) this.collegeNear.set(r.id, near);
+    }
+    if (near >= 0) return { label: `University of ${g!.names[near]}` };
+    // None: someone young and free goes to the city most worth moving to (kept per square degree).
+    const hh = p.householdId != null ? this.households.get(p.householdId) : undefined;
+    let free = p.partnerId == null && p.state !== 'MIGRATING';
+    if (free && hh) for (const id of hh.members) if (id !== p.id && !this.reg.isParentOf(id, p.id) && this.reg.mother[id] !== this.reg.mother[p.id]) free = false;
+    if (free && g) {
+      const key = Math.floor(pos[0] + 180) * 1000 + Math.floor(pos[1] + 90);
+      let best = this.collegeFar.get(key);
+      if (best == null) {
+        best = -1;
+        let bestW = 0;
+        g.within(pos[0], pos[1], 600, (i, km) => {
+          if (g.pop[i] < 100000) return;
+          const w = g.pop[i] / (20 + km) ** 2;
+          if (w > bestW) {
+            bestW = w;
+            best = i;
+          }
+        });
+        this.collegeFar.set(key, best);
+      }
+      if (best >= 0) return { label: `University of ${g.names[best]}`, moveTo: this.cityRegion(best) };
+    }
+    return { label: r ? `College in ${this.label(r)}` : 'College' };
+  }
+
+  /** A student leaves home for a college town. */
+  moveForCollege(p: Person, to: Region) {
+    beginMigration(this, [p], to, undefined, 0, WHY.STUDY);
+  }
+
+  /** "Nurse" + "\u0001" + where: a job, as stored in someone's story. */
+  jobLabel(p: Person, where: string): string {
+    const t = jobTitle(p.occ);
+    return t ? `${t}\u0001${where}` : where;
+  }
+
+  /** "Started as a nurse at Landspítali", from a stored job. */
+  jobText(stored: string, verb = 'Started'): string {
+    const [title, where] = stored.includes('\u0001') ? stored.split('\u0001') : ['', stored];
+    const place = where.startsWith('work in ') ? `in ${where.slice(8)}` : `at ${where}`;
+    return title ? `${verb} as ${article(title)} ${place}` : `${verb} work ${place}`;
+  }
+
+  /** Can't pay the rent: out on the street. An owned home is sold at a loss. */
+  evict(hh: Household) {
+    const rid = hh.regionId;
+    if (rid == null) return;
+    sellHome(this, hh, true);
+    hh.arrears = 0;
+    const r = this.regions.get(rid);
+    for (const id of hh.members) {
+      const p = this.persons.get(id);
+      if (!p) continue;
+      if (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') this.reg.event(id, this.clock.day, EV.EVICTED, rid);
+      if (this.isFav(id)) this.chron([id, ` lost their home${r ? ` in ${this.label(r)}` : ''}`], true);
+    }
+    if (this.tally) this.tally.evictions++;
+    // Family in town takes them in, if there's any with room; else they're on the street.
+    const host = this.relativeHome(hh, rid);
+    if (host) {
+      for (const id of [...hh.members]) {
+        const p = this.persons.get(id);
+        if (p) this.moveToHousehold(p, host);
+      }
+      return;
+    }
+    this.placeHousehold(hh, null, null);
+  }
+
+  /** A parent's, grown child's or sibling's home in the town, with room for a household more. */
+  private relativeHome(hh: Household, rid: number): Household | undefined {
+    const reg = this.reg;
+    for (const id of hh.members) {
+      const p = this.persons.get(id);
+      if (!p || (p.lifeStage !== 'ADULT' && p.lifeStage !== 'RETIRED')) continue;
+      const rel = [reg.mother[id], reg.father[id], ...reg.kids(id)];
+      for (const pa of [reg.mother[id], reg.father[id]]) if (pa) for (const s of reg.kids(pa)) if (s !== id) rel.push(s);
+      for (const r of rel) {
+        const q = r ? this.persons.get(r) : undefined;
+        if (!q || q.householdId == null || q.householdId === hh.id || !q.housed || q.regionId !== rid || q.state === 'MIGRATING') continue;
+        const h = this.households.get(q.householdId);
+        if (h && !h.migrating && h.members.size + hh.members.size <= 8) return h;
+      }
+    }
+    return undefined;
+  }
+
+  onGraduated(p: Person) {
+    if (this.isFav(p.id) && p.edu >= EDU.BACHELOR) this.chron([p.id, ` earned a ${EDU_NAMES[p.edu].toLowerCase()}`], true);
   }
 
   leisureNear(homeId: number): number[] {
@@ -604,6 +766,7 @@ export class Sim {
       work: new GridIndex(0.004, lat0),
       school: new GridIndex(0.01, lat0),
       leisure: new GridIndex(0.004, lat0),
+      college: new GridIndex(0.02, lat0),
     };
     this.roleIdx = idx;
     for (const b of this.buildings.values()) {
@@ -619,10 +782,11 @@ export class Sim {
     const idx = this.roleIdx;
     if (!b || !idx) return;
     const want =
-      (b.has(ROLE.HOME) && b.homesFree > 0 ? 1 : 0) | (b.has(ROLE.WORK) && b.jobsFree > 0 ? 2 : 0) | (b.has(ROLE.SCHOOL) && b.seatsFree > 0 ? 4 : 0);
+      (b.has(ROLE.HOME) && b.homesFree > 0 ? 1 : 0) | (b.has(ROLE.WORK) && b.jobsFree > 0 ? 2 : 0) | (b.has(ROLE.SCHOOL) && b.seatsFree > 0 ? 4 : 0) |
+      (b.collegeCap > b.students.size ? 8 : 0);
     const diff = want ^ b.freeFlags;
     if (!diff) return;
-    const grids: [number, GridIndex][] = [[1, idx.home], [2, idx.work], [4, idx.school]];
+    const grids: [number, GridIndex][] = [[1, idx.home], [2, idx.work], [4, idx.school], [8, idx.college]];
     for (const [f, g] of grids) {
       if (!(diff & f)) continue;
       if (want & f) g.insert(b.id, b.cx, b.cy);
@@ -715,7 +879,7 @@ export class Sim {
       }
       if (p.schoolId != null && mine.has(p.schoolId)) {
         const b = this.buildings.get(p.schoolId)!;
-        if (b.students.size < b.schoolCap) {
+        if (b.students.size < (b.schoolCap || b.collegeCap)) {
           b.students.add(p.id);
           this.touchFree(b);
         } else p.schoolId = null;
@@ -795,9 +959,15 @@ export class Sim {
   // =====================================================================
 
   /** Advance by real milliseconds (called by the worker loop). */
+  private icBuiltAt = 0;
   tick(realMs: number) {
     if (!this.started) return;
-    if (this.interCity.dirty) this.interCity.rebuild();
+    // Skipping years needs no roads between towns (moves are timed, not driven): while skipping,
+    // new tiles are folded in now and then rather than as each arrives.
+    if (this.interCity.dirty && (!this.isFast() || performance.now() - this.icBuiltAt > 15000)) {
+      this.interCity.rebuild();
+      this.icBuiltAt = performance.now();
+    }
     if (this.graphDirty) this.rebuildWorld();
     else if (this.indexDirty) this.rebuildIndex();
     if (this.skipLeft > 0) {
@@ -1009,6 +1179,8 @@ export class Sim {
       if (p.lifeStage !== 'ADULT' && p.lifeStage !== 'RETIRED') continue;
       const unit = movingUnit(this, p);
       for (const m of unit) seen.add(m.id);
+      // No money for a home: they stay on the street until they have some.
+      if (!canAfford(this, unit, this.regions.get(p.regionId))) continue;
       if (!full.has(p.regionId)) {
         const home = this.findHome([p.x, p.y], CONFIG.life.homeRadius);
         if (home) {
@@ -1029,18 +1201,27 @@ export class Sim {
   }
 
   private dayStep(day: number) {
-    this.rehomeHomeless();
-    if (this.transit.length) checkTransit(this);
     const fast = this.isFast();
-    if (this.singlesStale || day % (fast ? 180 : 90) === 0) this.census(true);
-    // On the map: a life-cycle check each month. Dormant: every three months. Skipping years, half
-    // as often again (each check covers its whole period, so the odds are the same).
+    if (!fast || day % 7 === 0) this.rehomeHomeless();
+    if (this.transit.length) checkTransit(this);
+    // Skipping years, the count (and the list of singles) is refreshed half-yearly, not every time
+    // a town loads: going through a million people takes a while.
+    if ((this.singlesStale && (!fast || !this.singles.size)) || day % (fast ? 365 : 90) === 0) this.census(true);
+    // Towns' food, health care and jobs: monthly (yearly while skipping years).
+    if (day % (fast ? 365 : 30) === 0) townEconomy(this);
+    // On the map: a life-cycle check each month. Dormant: every three months. Skipping years, every
+    // six months on the map and yearly off it (each check covers its whole period, so the odds are
+    // the same).
     const A = this.awake;
-    const aDays = fast ? 91 : 30, aMonths = fast ? 3 : 1;
+    const aDays = fast ? 182 : 30, aMonths = fast ? 6 : 1;
     for (let i = day % aDays; i < A.length; i += aDays) lifeCheck(this, A[i], aMonths);
+    // Off the map, a run of neighbours in the list each day (people listed together sit together
+    // in memory: far quicker than picking every 365th).
     const P = this.alive;
-    const dDays = fast ? 182 : 91, dMonths = fast ? 6 : 3;
-    for (let i = day % dDays; i < P.length; i += dDays) {
+    const dDays = fast ? 365 : 91, dMonths = fast ? 12 : 3;
+    const chunk = Math.ceil(P.length / dDays);
+    const end = Math.min(P.length, ((day % dDays) + 1) * chunk);
+    for (let i = (day % dDays) * chunk; i < end && i < P.length; i++) {
       const p = P[i];
       if (p.aslot < 0) lifeCheck(this, p, dMonths);
     }
@@ -1051,8 +1232,11 @@ export class Sim {
    * Count everyone: per region (residents, adults, employed), world totals, and (with `singles`)
    * the index of unpartnered adults used for pairing.
    */
+  /** The day the last census ran. */
+  private cenDay = -1;
   census(singles: boolean) {
     const today = this.clock.day;
+    this.cenDay = today;
     for (const r of this.regions.all()) {
       r.residents = 0;
       r.adults = 0;
@@ -1128,7 +1312,7 @@ export class Sim {
   }
 
   private rollYear() {
-    this.census(false);
+    if (this.cenDay !== this.clock.day) this.census(false);
     let world = 0;
     for (const r of this.regions.all()) {
       const pop = r.residents;
@@ -1358,6 +1542,7 @@ export class Sim {
       // Whoever finds no home here heads for towns with room.
       for (const [p] of relocate(this, unhoused, r, [m.lng, m.lat])) this.ensureAssignments(p);
     }
+    townEconomy(this);
     this.post({ type: 'spawned', ids: ids.length <= 1 ? ids : [] });
   }
 
@@ -1438,6 +1623,7 @@ export class Sim {
     const pos = new Float64Array(cap * 2);
     const meta = new Uint8Array(cap);
     const ids = new Int32Array(cap);
+    const heading = new Uint8Array(cap);
     const now = this.now;
     let n = 0;
     let follow: [number, number] | null = null;
@@ -1445,8 +1631,20 @@ export class Sim {
       const p = A[k];
       if (p.away) continue;
       const i = n++;
+      let car = 0;
       if (p.path) {
-        p.pathIdx = pathPos(p.path, now - p.departT, pos, i * 2, p.pathIdx);
+        const P = p.path;
+        const s = (p.pathIdx = pathPos(P, now - p.departT, pos, i * 2, p.pathIdx));
+        // Faster than anyone walks: they're driving (the walk to and from the car is on foot).
+        if (s < P.cum.length - 1 && now - p.departT > 0 && now - p.departT < P.total) {
+          const dt = P.cum[s + 1] - P.cum[s];
+          const k = Math.cos(P.pts[s * 2 + 1] * (Math.PI / 180));
+          const dx = (P.pts[s * 2 + 2] - P.pts[s * 2]) * k, dy = P.pts[s * 2 + 3] - P.pts[s * 2 + 1];
+          if (dt > 0 && Math.hypot(dx, dy) * 111320 > dt * 2.5) {
+            car = 64;
+            heading[i] = Math.round(((Math.atan2(dx, dy) / (2 * Math.PI)) * 256 + 256) % 256) & 255;
+          }
+        }
       } else {
         const b = p.at != null ? this.buildings.get(p.at) : undefined;
         const jx = (((p.id * 7919) % 97) / 97 - 0.5) * 0.00014;
@@ -1461,11 +1659,35 @@ export class Sim {
       }
       p.x = pos[i * 2];
       p.y = pos[i * 2 + 1];
-      meta[i] = STAGE_IDX[p.lifeStage] | (STATES.indexOf(p.state) << 3);
+      meta[i] = STAGE_IDX[p.lifeStage] | (STATES.indexOf(p.state) << 3) | car;
       ids[i] = p.id;
       if (p.id === this.followId) follow = [p.x, p.y];
     }
-    this.post({ type: 'snapshot', t: now, n, pos, meta, ids, follow }, [pos.buffer, meta.buffer, ids.buffer]);
+    // Households moving between towns off the map: a car on the road, a plane in the air.
+    const T = this.transit;
+    const trips = new Float64Array(T.length * 4);
+    const tripIds = new Int32Array(T.length);
+    const tripSize = new Uint8Array(T.length);
+    let tripN = 0;
+    for (const hh of T) {
+      if (!hh.migrating || hh.arriveAt == null || now < hh.departAt || now >= hh.arriveAt || !hh.members.size) continue;
+      const tp = transitPos(this, hh);
+      if (tp.how === 2) continue;
+      const j = tripN++;
+      trips[j * 4] = tp.pos[0];
+      trips[j * 4 + 1] = tp.pos[1];
+      trips[j * 4 + 2] = tp.heading;
+      trips[j * 4 + 3] = tp.how;
+      let lead = -1;
+      for (const id of hh.members) {
+        lead = id;
+        break;
+      }
+      tripIds[j] = lead;
+      tripSize[j] = Math.min(255, hh.members.size);
+      if (this.followId != null && hh.members.has(this.followId)) follow = tp.pos;
+    }
+    this.post({ type: 'snapshot', t: now, n, pos, meta, ids, heading, trips, tripN, tripIds, tripSize, follow }, [pos.buffer, meta.buffer, ids.buffer, heading.buffer, trips.buffer, tripIds.buffer, tripSize.buffer]);
   }
 
   clockState(): ClockMsg {
@@ -1652,8 +1874,11 @@ export class Sim {
     if (p.state === 'MIGRATING') {
       const t = p.migrationTargetRegion != null ? this.regions.get(p.migrationTargetRegion) : undefined;
       const hh = p.householdId != null ? this.households.get(p.householdId) : undefined;
-      const how = !t || hh?.arriveAt == null ? 'Moving' : haversine(hh.fromLng, hh.fromLat, t.placeLng, t.placeLat) > 900e3 ? 'Flying' : 'Driving';
-      return t ? `${how} to ${this.where(t.id)}` : 'Moving';
+      if (!t) return 'Moving';
+      if (!hh || hh.arriveAt == null) return `${p.path ? 'Driving' : 'Moving'} to ${this.where(t.id)}`;
+      const tp = transitPos(this, hh);
+      const how = tp.how === 1 ? 'Flying' : tp.how === 2 ? (tp.done < 0.5 ? 'At the airport, flying' : 'Landed, on the way') : 'Driving';
+      return `${how} to ${this.where(t.id)}`;
     }
     let state: string = p.state, b = p.at;
     if (p.aslot < 0) {
@@ -1662,7 +1887,7 @@ export class Sim {
       state = g.state;
       b = g.b;
     }
-    if (p.path && p.state === 'COMMUTING') return `On the way to ${this.buildingLabel(p.pathTarget!)}`;
+    if (p.path && p.state === 'COMMUTING') return `${p.path.dist > 1500 && (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') ? 'Driving' : 'On the way'} to ${this.buildingLabel(p.pathTarget!)}`;
     const place = (id: number | null, pending: boolean, town: string) => (id != null ? this.buildingLabel(id) : pending ? town : '');
     const town = this.label(this.regions.get(p.regionId) ?? this.regions.at(p.x, p.y));
     switch (state) {
@@ -1766,8 +1991,28 @@ export class Sim {
         const next = this.nameAfter(id, e.day);
         text = `Took the name ${next}`;
         if (next === reg.birthName(id)) text = `Went back to the name ${next}`;
-      } else if (e.kind === EV.JOB) text = `Started ${reg.strings[e.arg].startsWith('work in') ? reg.strings[e.arg] : `work at ${reg.strings[e.arg]}`}`;
-      else continue;
+      } else if (e.kind === EV.JOB) text = this.jobText(reg.strings[e.arg]);
+      else if (e.kind === EV.WHY_STUDY) {
+        why = WHY.STUDY;
+        continue;
+      } else if (e.kind === EV.GRADUATED) {
+        const lvl = e.arg & 7, at = e.arg >>> 3;
+        text = lvl <= EDU.HIGH ? 'Finished high school' : `Earned a ${EDU_NAMES[lvl].toLowerCase()}${at ? ` at ${reg.strings[at]}` : ''}`;
+      } else if (e.kind === EV.COLLEGE) {
+        const lvl = e.arg & 7, at = e.arg >>> 3;
+        text = `Started a ${EDU_NAMES[lvl].toLowerCase()}${at ? ` at ${reg.strings[at]}` : ''}`;
+      } else if (e.kind === EV.DROPPED_OUT) {
+        const at = e.arg >>> 3;
+        text = `Left ${at ? reg.strings[at] : 'college'} without finishing`;
+      } else if (e.kind === EV.PROMOTED) text = `Promoted to ${reg.strings[e.arg].toLowerCase()}`;
+      else if (e.kind === EV.LAID_OFF) text = 'Lost their job';
+      else if (e.kind === EV.EVICTED) text = `Evicted${where(e.arg) ? ` in ${where(e.arg)}` : ''}`;
+      else if (e.kind === EV.BOUGHT_HOME) text = `Bought a home for $${(e.arg * 1000).toLocaleString('en-US')}`;
+      else if (e.kind === EV.PAID_OFF) text = 'Paid off the mortgage';
+      else if (e.kind === EV.INHERITED && reg.known(e.arg)) {
+        text = 'Inherited from';
+        refs = [this.ref(e.arg)];
+      } else continue;
       out.push({ d: e.day, date: this.dateOf(e.day), text, refs });
     }
     for (const k of reg.kids(id)) {
@@ -1874,6 +2119,16 @@ export class Sim {
     if (!p) {
       info.died = this.dateOf(reg.death[id]);
       info.diedIn = reg.diedIn[id] >= 0 ? this.where(reg.diedIn[id]) : '';
+      let edu = 0, job = '';
+      for (const e of reg.events(id)) {
+        if (e.kind === EV.GRADUATED) edu = Math.max(edu, e.arg & 7);
+        else if (e.kind === EV.JOB) job = reg.strings[e.arg];
+        else if (e.kind === EV.PROMOTED && job) job = `${reg.strings[e.arg]}\u0001${job.split('\u0001').pop()}`;
+      }
+      if (edu || job) {
+        const [title, at] = job.includes('\u0001') ? job.split('\u0001') : ['', job];
+        info.money = { edu: EDU_NAMES[edu], job: title || undefined, where: at || undefined, wage: 0, working: false, status: '', exp: 0, aptitude: '', income: 0, peak: 0, cash: 0, loan: 0, hungry: false };
+      }
       return info;
     }
     const daysToBirthday = YEAR_DAYS - ((today - born) % YEAR_DAYS);
@@ -1906,6 +2161,7 @@ export class Sim {
     if (p.lifeStage === 'ADULT') info.income = earns(p) ? 'Wage' : earns(partner) ? "Partner's wage" : p.unemployedMonths > 0 ? `Savings · out of work ${p.unemployedMonths} mo` : 'Savings';
     else if (p.lifeStage === 'RETIRED') info.income = earns(partner) ? "Pension and partner's wage" : 'Pension';
     else if (p.lifeStage === 'STUDENT') info.income = 'Supported by family';
+    info.money = this.moneyOf(p, hh);
     if (p.state !== 'MIGRATING') {
       const s = this.schedule(p);
       info.day = s.day;
@@ -1937,6 +2193,64 @@ export class Sim {
       } else info.destination = this.buildingLabel(p.pathTarget!);
     }
     return info;
+  }
+
+  /** Someone's schooling, work and money, and their household's month. */
+  private moneyOf(p: Person, hh: Household | undefined): PersonInfo['money'] {
+    const today = this.clock.day;
+    const age = p.ageYears(today);
+    const r = this.regions.get(p.regionId);
+    const e = econOf(this, r);
+    const work = working(p);
+    const t = p.talent;
+    const aptitude = t >= 0.85 ? 'Gifted' : t >= 0.65 ? 'Bright' : t >= 0.35 ? 'Average' : t >= 0.15 ? 'Below average' : 'Struggles';
+    let status = '';
+    if (p.lifeStage === 'INFANT') status = 'Baby';
+    else if (p.lifeStage === 'CHILD' || p.lifeStage === 'STUDENT') status = 'At school';
+    else if (p.study) status = 'Studying';
+    else if (p.lifeStage === 'RETIRED') status = 'Retired';
+    else if (work) status = 'Working';
+    else status = p.unemployedMonths > 0 ? `Looking for work · ${p.unemployedMonths} mo` : 'Looking for work';
+    const studying = p.study
+      ? `${EDU_NAMES[p.study]} · ${p.studyAt ? this.reg.strings[p.studyAt] : 'college'} · ${Math.max(0, Math.ceil((p.studyEnd - today) / YEAR_DAYS))} ${Math.ceil((p.studyEnd - today) / YEAR_DAYS) === 1 ? 'year' : 'years'} left`
+      : undefined;
+    let where: string | undefined;
+    if (p.workId != null) where = this.buildingLabel(p.workId);
+    else if (p.workPending) where = `in ${this.label(r ?? this.regions.at(p.x, p.y))}`;
+    const own = budgetOf(this, { members: new Set([p.id]), regionId: p.regionId, tenure: TENURE.OWNED, price: 0, mortgage: 0 } as unknown as Household, [p]);
+    const out: PersonInfo['money'] = {
+      edu: age < 18 && !p.edu ? (p.lifeStage === 'INFANT' ? '—' : 'In school') : EDU_NAMES[p.edu],
+      studying,
+      job: p.occ >= 0 && age >= 16 ? JOBS[p.occ][0] : undefined,
+      where,
+      wage: p.wage,
+      working: work,
+      status,
+      exp: Math.floor(p.exp),
+      aptitude,
+      income: own.wages + own.pensions + own.benefits,
+      peak: p.peak,
+      cash: p.cash,
+      loan: p.loan,
+      hungry: p.hungry >= 3,
+    };
+    if (hh) {
+      const b = budgetOf(this, hh);
+      out.hh = {
+        size: hh.members.size,
+        income: b.income, wages: b.wages, pensions: b.pensions, benefits: b.benefits, tax: b.tax,
+        housing: b.housing, food: b.food, transport: b.transport, tuition: b.tuition, other: b.other, loans: b.loans, spend: b.spend,
+        savings: householdCash(this, hh),
+        tenure: hh.regionId == null ? 'No home' : hh.tenure === TENURE.RENT ? 'Rents' : hh.tenure === TENURE.MORTGAGE ? 'Owns, with a mortgage' : 'Owns outright',
+        homeValue: hh.tenure !== TENURE.RENT ? hh.price : b.rent * 12 * 17,
+        mortgage: hh.mortgage,
+        rent: b.rent,
+        fed: hh.fed,
+        arrears: hh.arrears,
+      };
+    }
+    void e;
+    return out;
   }
 
   /** Everyone related by blood to a person (all ancestors and all descendants), plus siblings and partners. */
@@ -2186,7 +2500,23 @@ export class Sim {
       history: this.worldHistory.length && this.worldHistory[this.worldHistory.length - 1].year >= this.clock.simYear ? this.worldHistory : [...this.worldHistory, { year: this.clock.simYear, pop: c.n }],
       chronicle: chron.map((e) => ({ date: this.dateOf(e.day), parts: this.resolve(e.parts), fav: e.fav, big: !!e.big })),
       favs: this.favSummary(),
+      econ: this.econSummary(econStats(this, this.alive)),
     };
+  }
+
+  /** Economy figures for the UI, people as references; for a town, its prices and services. */
+  econSummary(e: EconStats, place?: Region): EconSummary {
+    const out: EconSummary = {
+      ...e,
+      sectorNames: SECTOR_NAMES,
+      richest: e.richest.map((x) => ({ ref: this.ref(x.id), v: x.v })),
+      earners: e.earners.map((x) => ({ ref: this.ref(x.id), v: x.v })),
+    };
+    if (place) {
+      const ec = econOf(this, place);
+      out.place = { foodPrice: place.foodPrice, foodSupply: place.foodSupply, healthCare: place.healthCare, rent: townRent(this, place, 3), wageLevel: ec.wage };
+    }
+    return out;
   }
 
   /** Full descendant counts, remembered for a minute (a founder's can take a moment to count). */
@@ -2302,9 +2632,11 @@ export class Sim {
     let living = 0, ageSum = 0, couples = 0, singles = 0, students = 0, retired = 0, unemployed = 0, adults = 0, employed = 0;
     let homeless = 0, spawned = 0, bornHere = 0;
     let oldest: Person | null = null, mostKids: Person | null = null, mostDesc: Person | null = null;
+    const members: Person[] = [];
     for (const p of this.alive) {
       if ((set && !set.has(p.regionId)) || p.state === 'MIGRATING' || (pred && !pred(p.id, p))) continue;
       living++;
+      members.push(p);
       if (kind === 'group') inGroup.set(p.regionId, (inGroup.get(p.regionId) ?? 0) + 1);
       const age = Math.floor((today - p.birthDay) / YEAR_DAYS);
       ageSum += age;
@@ -2362,6 +2694,8 @@ export class Sim {
       const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
       shown = [...matched].sort((a, b) => cmp(a.last, b.last) || cmp(a.first, b.first)).slice(0, Math.max(1, limit));
     } else if (sort === 'young') shown = topBy((p) => -p.birthDay);
+    else if (sort === 'pay') shown = topBy((p) => -(working(p) ? p.wage : 0) / 100);
+    else if (sort === 'rich') shown = topBy((p) => -Math.round((p.cash - p.loan) / 100));
     else if (sort === 'newest') {
       // Newcomers: whoever moved in most recently (people born here last).
       shown = topBy((p) => {
@@ -2379,7 +2713,14 @@ export class Sim {
         default: return p.workId != null ? this.buildingLabel(p.workId) : p.workPending ? 'Works locally' : 'Looking for work';
       }
     };
-    const people: PlacePerson[] = shown.map((p) => ({ ...this.ref(p.id), role: role(p), years: Math.floor((today - since(p)) / YEAR_DAYS) }));
+    const people: PlacePerson[] = shown.map((p) => ({
+      ...this.ref(p.id),
+      role: role(p),
+      years: Math.floor((today - since(p)) / YEAR_DAYS),
+      job: p.lifeStage === 'ADULT' && p.study ? 'Student' : p.occ >= 0 && working(p) ? JOBS[p.occ][0] : undefined,
+      wage: working(p) ? p.wage : undefined,
+      worth: p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED' ? Math.round(p.cash - p.loan) : undefined,
+    }));
     // Families: households, biggest first.
     const fams = [...hhs.values()].sort((a, b) => b.length - a.length).slice(0, 200).map((ms) => {
       ms.sort((a, b) => a.birthDay - b.birthDay);
@@ -2511,6 +2852,7 @@ export class Sim {
       countries,
       records,
       favorites,
+      econ: this.econSummary(econStats(this, members), kind === 'town' ? first : undefined),
     };
   }
 
@@ -2600,6 +2942,46 @@ export class Sim {
           preds.push((_, p) => !!p && p.householdId != null && this.households.get(p.householdId)?.members.size === 1 && (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED'));
           break;
         case 'spawned': words.push('Spawned by you'); preds.push((id) => reg.has(id, FLAG.SPAWNED)); break;
+        case 'edu': {
+          const lvl = +a;
+          words.push(['No diploma', 'High school graduates', "Bachelor's degrees", "Master's degrees", 'Doctorates'][lvl] ?? '');
+          preds.push((_, p) => !!p && p.edu === lvl && p.ageYears(today) >= 18);
+          break;
+        }
+        case 'job': {
+          const o = +a;
+          const title = JOBS[o]?.[0] ?? 'Job';
+          words.push(title.endsWith('s') ? title : `${title}s`);
+          preds.push((_, p) => !!p && p.occ === o && working(p));
+          break;
+        }
+        case 'sector': words.push(`Working in ${(SECTOR_NAMES[+a] ?? '').toLowerCase()}`); preds.push((_, p) => !!p && working(p) && p.occ >= 0 && JOBS[p.occ][1] === +a); break;
+        case 'studying': words.push('At college'); preds.push((_, p) => !!p && p.study > 0); break;
+        case 'hungry': words.push('Going hungry'); preds.push((_, p) => !!p && p.hungry >= 3); break;
+        case 'owners':
+        case 'renters':
+        case 'mortgaged': {
+          const t = k === 'renters' ? TENURE.RENT : k === 'mortgaged' ? TENURE.MORTGAGE : TENURE.OWNED;
+          words.push(k === 'renters' ? 'Renting' : k === 'mortgaged' ? 'Paying a mortgage' : 'Own their home outright');
+          preds.push((_, p) => {
+            const hh = p?.householdId != null ? this.households.get(p.householdId) : undefined;
+            return !!hh && hh.regionId != null && hh.tenure === t;
+          });
+          break;
+        }
+        case 'debt': words.push('With student loans'); preds.push((_, p) => !!p && p.loan > 0); break;
+        case 'broke': words.push('In debt'); preds.push((_, p) => !!p && p.cash < 0); break;
+        case 'rich':
+        case 'poor': {
+          // Top and bottom tenth of grown-ups by net worth.
+          const w: number[] = [];
+          for (const p of this.alive) if (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') w.push(p.cash - p.loan);
+          const sorted = Float64Array.from(w).sort();
+          const cut = sorted.length ? sorted[Math.floor(sorted.length * (k === 'rich' ? 0.9 : 0.1))] : 0;
+          words.push(k === 'rich' ? 'Richest tenth' : 'Poorest tenth');
+          preds.push((_, p) => !!p && (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') && (k === 'rich' ? p.cash - p.loan >= cut : p.cash - p.loan <= cut));
+          break;
+        }
         case 'favs': words.push('Favorites'); preds.push((id) => reg.has(id, FLAG.FAVORITE)); break;
         case 'surname': {
           const x = decodeURIComponent(a), n = sid(x);
@@ -2909,6 +3291,10 @@ export class Sim {
       home: new Float64Array(n), work: new Float64Array(n), school: new Float64Array(n), at: new Float64Array(n),
       x: new Float64Array(n), y: new Float64Array(n), state: new Uint8Array(n), bits: new Uint8Array(n),
       unemp: new Uint16Array(n), press: new Uint16Array(n),
+      // Money and schooling.
+      talent: new Float32Array(n), edu: new Uint8Array(n), study: new Uint8Array(n), studyEnd: new Int32Array(n), studyAt: new Int32Array(n),
+      occ: new Int16Array(n), wage: new Float32Array(n), peak: new Float32Array(n), cash: new Float64Array(n), loan: new Float32Array(n),
+      exp: new Float32Array(n), raiseDay: new Int32Array(n), ebits: new Uint8Array(n), hungry: new Uint16Array(n), lastIncome: new Float32Array(n),
     };
     const used = new Set<number>();
     for (let i = 0; i < n; i++) {
@@ -2928,6 +3314,21 @@ export class Sim {
       people.bits[i] = (p.housed ? 1 : 0) | (p.workPending ? 2 : 0) | (p.schoolPending ? 4 : 0);
       people.unemp[i] = Math.min(65535, p.unemployedMonths);
       people.press[i] = Math.min(65535, p.homePressure);
+      people.talent[i] = p.talent;
+      people.edu[i] = p.edu;
+      people.study[i] = p.study;
+      people.studyEnd[i] = p.studyEnd;
+      people.studyAt[i] = p.studyAt;
+      people.occ[i] = p.occ;
+      people.wage[i] = p.wage;
+      people.peak[i] = p.peak;
+      people.cash[i] = p.cash;
+      people.loan[i] = p.loan;
+      people.exp[i] = p.exp;
+      people.raiseDay[i] = p.raiseDay;
+      people.ebits[i] = p.ebits;
+      people.hungry[i] = Math.min(65535, Math.round(p.hungry));
+      people.lastIncome[i] = p.lastIncome;
       for (const b of [p.homeId, p.workId, p.schoolId]) if (b != null) used.add(b);
     }
     const H = [...this.households.values()].filter((h) => h.members.size);
@@ -2936,6 +3337,7 @@ export class Sim {
       n: m, id: new Int32Array(m), region: new Int32Array(m), home: new Float64Array(m), reserved: new Float64Array(m),
       migrating: new Uint8Array(m), target: new Int32Array(m),
       depart: new Float64Array(m), arrive: new Float64Array(m), fromLng: new Float64Array(m), fromLat: new Float64Array(m), why: new Uint8Array(m),
+      tenure: new Uint8Array(m), price: new Float64Array(m), mortgage: new Float64Array(m), lastBudget: new Int32Array(m), arrears: new Float32Array(m), fed: new Float32Array(m),
     };
     H.forEach((h, i) => {
       hhs.id[i] = h.id;
@@ -2962,6 +3364,12 @@ export class Sim {
         }
       }
       hhs.why[i] = h.why;
+      hhs.tenure[i] = h.tenure;
+      hhs.price[i] = h.price;
+      hhs.mortgage[i] = h.mortgage;
+      hhs.lastBudget[i] = h.lastBudget;
+      hhs.arrears[i] = h.arrears;
+      hhs.fed[i] = h.fed;
     });
     // What's remembered of every building someone uses: from memory, or from the loaded buildings.
     const ghosts: { id: number; x: number; y: number; r: number; label: string }[] = [];
@@ -3095,6 +3503,7 @@ export class Sim {
     this.setSpeed(s.speed ?? [1, 2, 5, 10, 50, 100][s.speedIndex ?? 0] ?? CONFIG.speed.default);
     this.singlesStale = true;
     this.census(true);
+    townEconomy(this);
     // Countries people already live in have had their first settlers.
     for (const r of this.regions.all()) if (r.residents > 0) this.settled(r);
     for (const t of s.tiles ?? []) {
@@ -3123,6 +3532,14 @@ export class Sim {
         hh.fromLat = H.fromLat[i];
         hh.why = H.why[i];
       }
+      if (H.tenure) {
+        hh.tenure = H.tenure[i];
+        hh.price = H.price[i];
+        hh.mortgage = H.mortgage[i];
+        hh.lastBudget = H.lastBudget[i];
+        hh.arrears = H.arrears[i];
+        hh.fed = H.fed[i];
+      } else hh.lastBudget = this.clock.day;
       this.households.set(hh.id, hh);
       if (hh.regionId != null) this.regions.getOrCreate(hh.regionId).occHomes++;
     }
@@ -3150,14 +3567,73 @@ export class Sim {
       p.unemployedMonths = P.unemp[i];
       p.homePressure = P.press[i];
       p.lifeStage = stageFor(p.ageYears(today));
+      if (P.edu) {
+        p.talent = P.talent[i];
+        p.edu = P.edu[i];
+        p.study = P.study[i];
+        p.studyEnd = P.studyEnd[i];
+        p.studyAt = P.studyAt[i];
+        p.occ = P.occ[i];
+        p.wage = P.wage[i];
+        p.peak = P.peak[i];
+        p.cash = P.cash[i];
+        p.loan = P.loan[i];
+        p.exp = P.exp[i];
+        p.raiseDay = P.raiseDay[i];
+        p.ebits = P.ebits[i];
+        p.hungry = P.hungry[i];
+        p.lastIncome = P.lastIncome[i];
+        p.econInit = true;
+      }
       p.slot = this.alive.length;
       this.alive.push(p);
       this.persons.set(id, p);
       if (p.householdId != null) this.households.get(p.householdId)?.members.add(id);
     }
+    // A world from before money: everyone gets a past to match their age, families their homes.
+    if (!P.edu) this.giveEconomy();
     for (const [id, hh] of this.households) if (!hh.members.size) {
       if (hh.regionId != null) this.regions.getOrCreate(hh.regionId).occHomes--;
       this.households.delete(id);
+    }
+  }
+
+  /**
+   * People who came from a world without money get schooling, work, pay and savings to match
+   * their age (children with their parents' talent), and some households own their homes.
+   */
+  giveEconomy() {
+    const today = this.clock.day;
+    // Parents first, so children can take after them.
+    const order = [...this.alive].sort((a, b) => a.birthDay - b.birthDay);
+    for (const p of order) {
+      const m = this.persons.get(this.reg.mother[p.id]), f = this.persons.get(this.reg.father[p.id]);
+      if (m || f) {
+        const ps = [m, f].filter(Boolean) as Person[];
+        const mean = ps.reduce((a, q) => a + q.talent, 0) / ps.length;
+        p.talent = Math.max(0.01, Math.min(0.99, 0.5 + (mean - 0.5) * 0.5 + (this.rng.next() - 0.5) * 0.5));
+      }
+      initPerson(this, p, p.ageYears(today));
+    }
+    for (const p of this.alive) {
+      if (p.lifeStage !== 'ADULT' && p.lifeStage !== 'RETIRED') continue;
+      estimateIncome(this, p);
+      // Work anniversaries spread over the year (not all on the day the world was upgraded).
+      p.raiseDay = today - this.rng.int(YEAR_DAYS);
+    }
+    for (const hh of this.households.values()) {
+      if (hh.regionId == null || !hh.members.size) continue;
+      const adults = [...hh.members].map((id) => this.persons.get(id)!).filter((q) => q && (q.lifeStage === 'ADULT' || q.lifeStage === 'RETIRED'));
+      if (!adults.length) continue;
+      const age = Math.max(...adults.map((q) => q.ageYears(today)));
+      // Older households more often own their homes; the oldest have paid them off.
+      const own = age < 28 ? 0.1 : age < 40 ? 0.4 : age < 60 ? 0.65 : 0.78;
+      if (!this.rng.chance(own)) continue;
+      const b = budgetOf(this, hh);
+      hh.price = b.rent * 12 * 17;
+      const left = Math.max(0, 1 - (age - 30) / 30);
+      hh.mortgage = hh.price * 0.8 * left;
+      hh.tenure = hh.mortgage > 0 ? TENURE.MORTGAGE : TENURE.OWNED;
     }
   }
 

@@ -1,7 +1,7 @@
 /** The report shown when a year skip ends. */
 import type { PersonRef, SkipFavs, SkipSummaryMsg, TownRef } from '../shared/messages';
 import { fmt } from '../render/layers';
-import { chip } from './people';
+import { chip, usd } from './people';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
@@ -13,6 +13,12 @@ function change(before: number, after: number, kind: 'count' | 'pct' | 'years' =
   const v = Math.abs(d);
   const txt = kind === 'pct' ? `${(v * 100).toFixed(0)} pts` : kind === 'years' ? v.toFixed(1) : fmt(Math.round(v));
   return `<em class="${cls}">${s}${txt}</em>`;
+}
+
+function moneyChange(before: number, after: number) {
+  const d = after - before;
+  if (Math.abs(d) < 0.5) return '<em class="dim">±0</em>';
+  return `<em class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : '−'}${usd(Math.abs(d))}</em>`;
 }
 
 const town = (name: string, id: number) => (id >= 0 ? `<a class="link" data-town="${id}">${esc(name)}</a>` : esc(name));
@@ -108,6 +114,18 @@ export function initSummary(a: SummaryActions) {
           ${stat(s.avgAge[1].toFixed(1), 'average age', change(s.avgAge[0], s.avgAge[1], 'years'))}
           ${stat(fmt(s.moved), 'moved between towns')}
         </div>
+        ${s.money ? `<h3>Money &amp; work</h3><div class="sum-grid five">
+          ${stat(usd(s.money.income[1]), 'median income a year', moneyChange(s.money.income[0], s.money.income[1]))}
+          ${stat(usd(s.money.wealth[1]), 'median net worth', moneyChange(s.money.wealth[0], s.money.wealth[1]))}
+          ${stat(`${Math.round(s.money.degrees[1] * 100)}%`, 'with a degree', change(s.money.degrees[0], s.money.degrees[1], 'pct'))}
+          ${stat(fmt(s.money.homeless[1]), 'without a home', change(s.money.homeless[0], s.money.homeless[1]))}
+          ${stat(fmt(s.money.graduates), 'graduated')}
+          ${stat(fmt(s.money.freshmen), 'started college')}
+          ${stat(fmt(s.money.promotions), 'promotions')}
+          ${stat(fmt(s.money.layoffs), 'lost their job')}
+          ${stat(fmt(s.money.homesBought), 'homes bought')}
+          ${stat(fmt(s.money.evictions), 'evictions')}
+        </div>` : ''}
         ${s.favs ? favorites(s.favs, stat) : ''}
         <div class="sum-cols">
           <section><h3>Towns</h3>${towns}</section>

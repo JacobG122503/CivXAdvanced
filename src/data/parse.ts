@@ -7,8 +7,11 @@ import { bboxContains, pointInRing, ringArea } from '../shared/geo';
 import type {
   BBox, Places, RegionRenderPayload, RegionSimPayload, RoadData, TilePayload, TileRenderPayload,
 } from '../shared/types';
-import { KIND, ROLE } from '../shared/types';
-import { classifyAs, classifyBuilding, highwayClass, KIND_REMOVED, roadProps, rolesFromPoiTags, type Tags } from './tags';
+import { KIND, ROLE, SECTOR } from '../shared/types';
+
+/** Which sector names a building when several shops and offices share it (higher wins). */
+const SECTOR_RANK = [0, 2, 6, 3, 4, 5, 5, 12, 10, 11, 9, 7, 8, 4];
+import { classifyAs, classifyBuilding, highwayClass, KIND_REMOVED, roadProps, rolesFromPoiTags, sectorFromTags, type Tags } from './tags';
 import { CONFIG } from '../config';
 import type { AddressPoint, ExtraBuilding } from './overture';
 
@@ -274,15 +277,16 @@ export function parseRegion(
   const parkPolys: Poly[] = [];
   const landuse = new PolyGrid(0.005);
   const schoolGrid = new PolyGrid(0.005);
+  const campusGrid = new PolyGrid(0.005);
   const schoolAreas: Poly[] = [];
-  const pois: { x: number; y: number; roles: number; name?: string }[] = [];
+  const pois: { x: number; y: number; roles: number; name?: string; sector: number }[] = [];
 
   for (const e of elements) {
     if (e.type === 'node') {
       const n = e as OsmNode;
       if (n.tags && (n.tags.shop || n.tags.amenity || n.tags.office || n.tags.tourism || n.tags.leisure || n.tags.craft)) {
         const roles = rolesFromPoiTags(n.tags);
-        if (roles) pois.push({ x: n.lon, y: n.lat, roles, name: n.tags.name });
+        if (roles) pois.push({ x: n.lon, y: n.lat, roles, name: n.tags.name, sector: sectorFromTags(n.tags) });
       }
       continue;
     }
@@ -302,6 +306,11 @@ export function parseRegion(
     if (t.landuse) {
       const p = toPoly(w, coord);
       if (p) landuse.add(p);
+      continue;
+    }
+    if (t.amenity === 'university' || t.amenity === 'college') {
+      const p = toPoly(w, coord);
+      if (p) campusGrid.add(p);
       continue;
     }
     if (t.amenity === 'school' || t.amenity === 'kindergarten') {
@@ -359,9 +368,12 @@ export function parseRegion(
   const poiRoles = new Map<number, number>();
   const poiCount = new Map<number, number>();
   const poiName = new Map<number, string>();
+  const poiSector = new Map<number, number>();
   for (const poi of pois) {
     const b = bGrid.find(poi.x, poi.y);
     if (!b) continue;
+    // The most telling shop or office inside wins (a hospital over the café in its lobby).
+    if (poi.sector && (!poiSector.has(b.id) || SECTOR_RANK[poi.sector] > SECTOR_RANK[poiSector.get(b.id)!])) poiSector.set(b.id, poi.sector);
     poiRoles.set(b.id, (poiRoles.get(b.id) ?? 0) | poi.roles);
     poiCount.set(b.id, (poiCount.get(b.id) ?? 0) + 1);
     if (poi.name && !poiName.has(b.id)) poiName.set(b.id, poi.name);
@@ -369,13 +381,13 @@ export function parseRegion(
 
   // Classify buildings this region owns (centroid inside its bbox).
   const ids: number[] = [], cxs: number[] = [], cys: number[] = [], areas: number[] = [];
-  const roles: number[] = [], kinds: number[] = [], homeCap: number[] = [], jobCap: number[] = [], schoolCap: number[] = [];
+  const roles: number[] = [], kinds: number[] = [], homeCap: number[] = [], jobCap: number[] = [], schoolCap: number[] = [], sectors: number[] = [];
   const names: Record<number, string> = {};
   const bStart: number[] = [0];
   const bCoords: number[] = [];
   const schoolHasBuilding = new Set<number>();
 
-  const push = (p: Poly, cls: { roles: number; kind: number; homeCap: number; jobCap: number; schoolCap: number }, c: [number, number], area: number, name?: string) => {
+  const push = (p: Poly, cls: { roles: number; kind: number; homeCap: number; jobCap: number; schoolCap: number; sector: number }, c: [number, number], area: number, name?: string) => {
     const edit = edits.get(p.id);
     if (edit === KIND_REMOVED) return;
     if (edit != null) cls = classifyAs(edit, area);
@@ -389,6 +401,7 @@ export function parseRegion(
     homeCap.push(cls.homeCap);
     jobCap.push(cls.jobCap);
     schoolCap.push(cls.schoolCap);
+    sectors.push(cls.sector);
     if (name) names[i] = name;
     for (const v of p.coords) bCoords.push(v);
     bStart.push(bCoords.length / 2);
@@ -404,6 +417,8 @@ export function parseRegion(
     const cls = classifyBuilding(p.tags, area, {
       landuse: lu?.tags.landuse,
       inSchoolGrounds: !!school && school.tags.amenity === 'school',
+      inCampus: !!campusGrid.find(c[0], c[1]),
+      poiSector: poiSector.get(p.id) ?? 0,
       poiRoles: poiRoles.get(p.id) ?? 0,
       poiCount: poiCount.get(p.id) ?? 0,
       addresses: addr.count.get(p.id) ?? 0,
@@ -420,7 +435,7 @@ export function parseRegion(
     if (!bboxContains(bbox, c[0], c[1])) continue;
     const area = ringArea(s.coords, 0, s.coords.length);
     const seats = Math.max(60, Math.min(1500, Math.round(area / 25)));
-    push(s, { roles: ROLE.SCHOOL | ROLE.WORK, kind: KIND.SCHOOL, homeCap: 0, jobCap: Math.max(5, Math.round(seats / 12)), schoolCap: seats }, c, area, s.tags.name);
+    push(s, { roles: ROLE.SCHOOL | ROLE.WORK, kind: KIND.SCHOOL, homeCap: 0, jobCap: Math.max(5, Math.round(seats / 12)), schoolCap: seats, sector: SECTOR.SCHOOL }, c, area, s.tags.name);
   }
 
   // Parks and playgrounds: leisure destinations, not buildings.
@@ -430,7 +445,7 @@ export function parseRegion(
     const area = ringArea(p.coords, 0, p.coords.length);
     if (area < 150) continue;
     const staffed = /^(sports_centre|stadium)$/.test(p.tags.leisure ?? '');
-    push(p, { roles: ROLE.LEISURE | (staffed ? ROLE.WORK : 0), kind: KIND.PARK, homeCap: 0, jobCap: staffed ? 8 : 0, schoolCap: 0 }, c, area, p.tags.name);
+    push(p, { roles: ROLE.LEISURE | (staffed ? ROLE.WORK : 0), kind: KIND.PARK, homeCap: 0, jobCap: staffed ? 8 : 0, schoolCap: 0, sector: staffed ? SECTOR.CULTURE : 0 }, c, area, p.tags.name);
   }
 
   const roads = packRoads(roadsWays, coord, () => true);
@@ -453,6 +468,7 @@ export function parseRegion(
         homeCap: Uint16Array.from(homeCap),
         jobCap: Uint16Array.from(jobCap),
         schoolCap: Uint16Array.from(schoolCap),
+        sector: Uint8Array.from(sectors),
         names,
       },
       roads,

@@ -457,7 +457,7 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       } else if (selection?.kind === 'person') {
         const id = selection.id;
         const i = s.ids.indexOf(id);
-        rs.personPos = i >= 0 ? [s.pos[i * 2], s.pos[i * 2 + 1]] : null;
+        rs.personPos = i >= 0 ? [s.pos[i * 2], s.pos[i * 2 + 1]] : rs.tripPos(id);
       }
       dirty = true;
       break;
@@ -631,7 +631,8 @@ map.on('click', (e) => {
     spawn.clear();
     return;
   }
-  if (layerId === 'agents' && info && rs.snapshot) select({ kind: 'person', id: rs.snapshot.ids[info.index] });
+  const picked = info ? rs.pickedPerson(layerId, info.index) : null;
+  if (picked != null) select({ kind: 'person', id: picked });
   else if (layerId === 'region-markers' && info && rs.regionMsg) {
     tree.close();
     world.openPlace('town', rs.regionMsg.towns.ids[info.object as number]);

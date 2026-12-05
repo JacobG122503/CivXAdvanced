@@ -10,6 +10,20 @@ export const ROLE = { HOME: 1, WORK: 2, SCHOOL: 4, LEISURE: 8 } as const;
 export const KIND = { OTHER: 0, HOME: 1, WORK: 2, SCHOOL: 3, LEISURE: 4, PARK: 5 } as const;
 export const KIND_NAMES = ['Other', 'Home', 'Workplace', 'School', 'Leisure', 'Park'];
 
+/**
+ * What a workplace does (one per building), from its OSM tags: it sets the jobs people do there,
+ * and a town's food supply and health care come from the people working in each.
+ */
+export const SECTOR = {
+  NONE: 0, FARM: 1, GROCERY: 2, FOOD: 3, RETAIL: 4, OFFICE: 5, INDUSTRY: 6, HEALTH: 7, SCHOOL: 8,
+  UNIVERSITY: 9, GOVERNMENT: 10, HOTEL: 11, TRANSPORT: 12, CULTURE: 13,
+} as const;
+export const SECTOR_NAMES = [
+  'Other', 'Farming', 'Groceries', 'Restaurants', 'Shops', 'Offices', 'Industry & trades', 'Health care', 'Schools',
+  'Universities', 'Government', 'Hotels', 'Transport', 'Culture & sport',
+];
+export const N_SECTORS = SECTOR_NAMES.length;
+
 /** Highway classes kept for routing, in index order. */
 export const HIGHWAY_CLASSES = [
   'motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link',
@@ -49,6 +63,8 @@ export interface SimBuildings {
   homeCap: Uint16Array;
   jobCap: Uint16Array;
   schoolCap: Uint16Array;
+  /** SECTOR of each workplace. */
+  sector: Uint8Array;
   /** Sparse: building index -> name, for named buildings only. */
   names: Record<number, string>;
 }

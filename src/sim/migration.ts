@@ -11,13 +11,15 @@
  * the trip would: by road up to about 900 km (with a night's stop on long drives), flying beyond.
  */
 import { CONFIG } from '../config';
-import { fastDist, haversine } from '../shared/geo';
+import { DAY } from './clock';
+import { alongGreatCircle, bearing, fastDist, haversine } from '../shared/geo';
 import { joinPaths, straightPath, type Path } from '../path/router';
 import { MODE } from '../world/roadGraph';
 import { EV, FLAG } from './registry';
 import type { Region } from '../world/region';
 import type { Household } from './household';
 import { movingUnit, split } from './lifecycle';
+import { canAfford, startJob as econStart } from './economy';
 import type { Person } from './person';
 import type { Sim } from './sim';
 
@@ -28,7 +30,7 @@ const REGIONAL_KM = 300;
 const BORDER = 0.06;
 
 /** Why someone moved (stored in their story). */
-export const WHY = { WORK: 1, FAMILY: 2, HOME: 3, RETIRE: 4, CITY: 5, FRESH: 6, WITH: 7 } as const;
+export const WHY = { WORK: 1, FAMILY: 2, HOME: 3, RETIRE: 4, CITY: 5, FRESH: 6, WITH: 7, STUDY: 8 } as const;
 
 /** "for work", "to be near" (+ the relative), ... */
 export function whyText(code: number): string {
@@ -40,6 +42,7 @@ export function whyText(code: number): string {
     case WHY.CITY: return 'for city life';
     case WHY.FRESH: return 'for a fresh start';
     case WHY.WITH: return 'with';
+    case WHY.STUDY: return 'for college';
     default: return '';
   }
 }
@@ -340,7 +343,9 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
   for (const m of unit) {
     const code = m === lead ? why : WHY.WITH;
     const about = m === lead ? rel : lead.id;
-    sim.reg.event(m.id, today, EV.WHY, code | (about << 3));
+    // The reason fits in three bits; going to college has its own marker.
+    if (code === WHY.STUDY) sim.reg.event(m.id, today, EV.WHY_STUDY, 0);
+    else sim.reg.event(m.id, today, EV.WHY, code | (about << 3));
   }
   const hh = sim.newHousehold();
   hh.why = why;
@@ -349,6 +354,8 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
     sim.setJob(m, null);
     sim.setSchool(m, null);
     m.workPending = m.schoolPending = false;
+    // A student moving for college has a seat waiting in the new town.
+    if (m.study && m.lifeStage === 'ADULT') m.schoolPending = true;
   }
   hh.migrating = true;
   hh.targetRegion = target.id;
@@ -358,6 +365,9 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
   const km = haversine(lead.x, lead.y, target.placeLng, target.placeLat) / 1000;
   // Only a trip that starts on screen and stays within driving range is driven on the map. Any
   // other is off the map for as long as the drive or the flight takes.
+  // Decided overnight (the daily round of life events): they set off some time the next day.
+  const tod = sim.now % DAY;
+  if (!delay && !sim.isFast() && tod < 6 * 3600) delay = (7 + sim.rng.next() * 11) * 3600 - tod;
   if (sim.isFast() || lead.aslot < 0 || km > 250) {
     hh.departAt = sim.now + delay;
     hh.arriveAt = hh.departAt + travelSeconds(km);
@@ -463,6 +473,8 @@ export function arriveHousehold(sim: Sim, hh: Household) {
       homeId = sim.findHome(lead && lead.state === 'MIGRATING' ? [lead.x, lead.y] : r.center, 30000, r.id)?.id ?? null;
     }
     for (const m of members) m.regionId = r.id;
+    // A home costs money: those who can't pay end up on the street (and soon move on).
+    if (homeId != null && !canAfford(sim, members, r, true)) homeId = null;
     sim.setHome(hh, homeId);
     const b = homeId != null ? sim.buildings.get(homeId) : undefined;
     for (const m of members) {
@@ -485,7 +497,7 @@ export function arriveHousehold(sim: Sim, hh: Household) {
   if (forWork) startJob(sim, members[0], r);
   // A town that isn't loaded: they live there dormant; their address is picked when it loads.
   hh.reservedHome = null;
-  sim.placeHousehold(hh, r.id, null);
+  sim.placeHousehold(hh, canAfford(sim, members, r, true) ? r.id : null, null);
   const [x, y] = sim.spotIn(r);
   for (const m of members) {
     m.regionId = r.id;
@@ -509,7 +521,8 @@ function startJob(sim: Sim, p: Person, r: Region) {
   p.workPending = true;
   p.unemployedMonths = 0;
   r.employed++;
-  sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(`work in ${sim.label(r)}`));
+  econStart(sim, p, -1);
+  sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(sim.jobLabel(p, `work in ${sim.label(r)}`)));
 }
 
 /** Households travelling off the map that have arrived by now. */
@@ -526,11 +539,30 @@ export function checkTransit(sim: Sim) {
   }
 }
 
-/** Where a household travelling off the map is now, and the share of the trip done. */
-export function transitPos(sim: Sim, hh: Household): { pos: [number, number]; done: number } {
+/** Hours on the ground at each end of a flight (to the airport and check-in; landing and on). */
+const FLY_BEFORE = 3.5 * 3600, FLY_AFTER = 2 * 3600;
+
+/**
+ * Where a household travelling off the map is now, the share of the trip done, which way they're
+ * heading, and how: 0 on the road, 1 in the air, 2 at an airport. Flights follow the great circle.
+ */
+export function transitPos(sim: Sim, hh: Household): { pos: [number, number]; done: number; heading: number; how: number } {
   const t = hh.targetRegion != null ? sim.regions.get(hh.targetRegion) : undefined;
-  if (!t || hh.arriveAt == null) return { pos: [hh.fromLng, hh.fromLat], done: 0 };
-  const done = Math.max(0, Math.min(1, (sim.now - hh.departAt) / Math.max(1, hh.arriveAt - hh.departAt)));
-  return { pos: [hh.fromLng + (t.placeLng - hh.fromLng) * done, hh.fromLat + (t.placeLat - hh.fromLat) * done], done };
+  if (!t || hh.arriveAt == null) return { pos: [hh.fromLng, hh.fromLat], done: 0, heading: 0, how: 0 };
+  const span = Math.max(1, hh.arriveAt - hh.departAt);
+  const done = Math.max(0, Math.min(1, (sim.now - hh.departAt) / span));
+  const km = haversine(hh.fromLng, hh.fromLat, t.placeLng, t.placeLat) / 1000;
+  if (km > 900 && span > FLY_BEFORE + FLY_AFTER) {
+    const air = span - FLY_BEFORE - FLY_AFTER;
+    const f = (sim.now - hh.departAt - FLY_BEFORE) / air;
+    if (f <= 0 || f >= 1) {
+      const pos: [number, number] = f <= 0 ? [hh.fromLng, hh.fromLat] : [t.placeLng, t.placeLat];
+      return { pos, done, heading: 0, how: 2 };
+    }
+    const pos = alongGreatCircle(hh.fromLng, hh.fromLat, t.placeLng, t.placeLat, f);
+    return { pos, done, heading: bearing(pos[0], pos[1], t.placeLng, t.placeLat), how: 1 };
+  }
+  const pos: [number, number] = [hh.fromLng + (t.placeLng - hh.fromLng) * done, hh.fromLat + (t.placeLat - hh.fromLat) * done];
+  return { pos, done, heading: bearing(pos[0], pos[1], t.placeLng, t.placeLat), how: 0 };
 }
 

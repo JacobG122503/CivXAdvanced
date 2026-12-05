@@ -33,6 +33,26 @@ export const EV = {
   BROKE_UP: 9,
   /** Changed family name; arg = string id of the name they had before. */
   NAME: 10,
+  /** Finished a school; arg = EDU level | string id of the school << 3. */
+  GRADUATED: 11,
+  /** Started a degree; arg = EDU level | string id of the school << 3. */
+  COLLEGE: 12,
+  /** Left a degree unfinished; arg as COLLEGE. */
+  DROPPED_OUT: 13,
+  /** Promoted; arg = string id of the new job title. */
+  PROMOTED: 14,
+  /** Lost their job. */
+  LAID_OFF: 15,
+  /** Evicted (couldn't pay the rent); arg = region id. */
+  EVICTED: 16,
+  /** Bought a home; arg = price in thousands of US$. */
+  BOUGHT_HOME: 17,
+  /** Paid off the mortgage. */
+  PAID_OFF: 18,
+  /** Inherited from someone; arg = their id. */
+  INHERITED: 19,
+  /** The next move was to go to college. */
+  WHY_STUDY: 20,
 } as const;
 
 type Int32Col = 'birth' | 'death' | 'mother' | 'father' | 'partner' | 'first' | 'last' | 'bornIn' | 'diedIn' | 'kidHead' | 'nextM' | 'nextF' | 'evHead';

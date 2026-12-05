@@ -30,6 +30,9 @@ export function goalFor(sim: Sim, p: Person, minute: number, day: number, weeken
     if ((stage === 'CHILD' || stage === 'STUDENT') && (p.schoolId != null || p.schoolPending) && minute >= 8 * 60 + (off >> 2) - 25 && minute < 15 * 60 + (off >> 2)) {
       return { b: p.schoolId, state: 'AT_SCHOOL' };
     }
+    if (stage === 'ADULT' && p.study && (p.schoolId != null || p.schoolPending) && minute >= 9 * 60 + (off >> 1) && minute < 15 * 60 + off) {
+      return { b: p.schoolId, state: 'AT_SCHOOL' };
+    }
     if (stage === 'ADULT' && (p.workId != null || p.workPending) && minute >= 9 * 60 + off - 30 && minute < 17 * 60 + off) {
       return { b: p.workId, state: 'AT_WORK' };
     }

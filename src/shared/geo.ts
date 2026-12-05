@@ -97,3 +97,32 @@ export function round6(v: number) {
 export function bboxContains(b: BBox, lng: number, lat: number) {
   return lng >= b[0] && lng < b[2] && lat >= b[1] && lat < b[3];
 }
+
+const RAD = Math.PI / 180;
+
+/** Initial compass bearing (degrees clockwise from north) from one point to another. */
+export function bearing(lng1: number, lat1: number, lng2: number, lat2: number): number {
+  const p1 = lat1 * RAD, p2 = lat2 * RAD, dl = (lng2 - lng1) * RAD;
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (Math.atan2(y, x) / RAD + 360) % 360;
+}
+
+/** The point a fraction f (0-1) of the way along the great circle from one point to another. */
+export function alongGreatCircle(lng1: number, lat1: number, lng2: number, lat2: number, f: number, out: [number, number] = [0, 0]): [number, number] {
+  const p1 = lat1 * RAD, l1 = lng1 * RAD, p2 = lat2 * RAD, l2 = lng2 * RAD;
+  const h = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((l2 - l1) / 2) ** 2;
+  const d = 2 * Math.asin(Math.min(1, Math.sqrt(h)));
+  if (d < 1e-9) {
+    out[0] = lng1;
+    out[1] = lat1;
+    return out;
+  }
+  const A = Math.sin((1 - f) * d) / Math.sin(d), B = Math.sin(f * d) / Math.sin(d);
+  const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
+  const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
+  const z = A * Math.sin(p1) + B * Math.sin(p2);
+  out[0] = Math.atan2(y, x) / RAD;
+  out[1] = Math.atan2(z, Math.sqrt(x * x + y * y)) / RAD;
+  return out;
+}

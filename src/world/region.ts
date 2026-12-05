@@ -5,6 +5,7 @@
  * ACTIVE    - buildings, streets and people loaded; everyone there moves about.
  */
 import type { NameMix } from '../sim/names';
+import type { Econ } from '../sim/economy';
 import type { BBox, RegionState, RoadData } from '../shared/types';
 
 export interface YearStats {
@@ -60,6 +61,20 @@ export class Region {
   residents = 0;
   adults = 0;
   employed = 0;
+
+  /** Wage and price levels (worked out on first use). */
+  econ?: Econ;
+  /** Food costs here against normal (more when little is grown, sold or cooked nearby). */
+  foodPrice = 1;
+  /** Share of people nearby that local grocers and kitchens can feed, 0-1. */
+  foodSupply = 1;
+  /** Health care nearby against full, 0-1, and the resulting factor on death rates. */
+  healthCare = 1;
+  healthRisk = 1;
+  /** Workers by sector living here (last count), with residents in the last slot. */
+  sectorWorkers?: Float32Array;
+  /** Workers wanted by sector, against the usual share (see economy.sectorNeed). */
+  need?: Float32Array;
 
   stats: YearStats = emptyStats();
   lastYear: YearStats = emptyStats();

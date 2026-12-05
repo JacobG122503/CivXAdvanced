@@ -6,9 +6,17 @@ export interface SnapshotMsg {
   t: number;
   n: number;
   pos: Float64Array;
-  /** stage index | state index << 3 */
+  /** stage index | state index << 3 | 64 when in a car */
   meta: Uint8Array;
   ids: Int32Array;
+  /** Heading of those in a car: 0-255 for a full turn clockwise from north. */
+  heading: Uint8Array;
+  /** Households on the road or in the air off the map: lng, lat, heading (degrees), 1 = flying. */
+  trips: Float64Array;
+  tripN: number;
+  /** The first person of each travelling household, and how many travel together. */
+  tripIds: Int32Array;
+  tripSize: Uint8Array;
 }
 
 /** Sent ~10 times a second: the date line and time controls. */
@@ -127,6 +135,8 @@ export interface PersonInfo {
   settled?: (string | PersonRef)[];
   /** What they live on: "Wage", "Pension", "Partner's wage", ... */
   income?: string;
+  /** Schooling, work and money. */
+  money?: PersonMoney;
   household: PersonRef[];
   partner: PersonRef | null;
   partnerSince?: string;
@@ -148,6 +158,52 @@ export interface PersonInfo {
   pos: [number, number] | null;
   /** Visible on the map right now. */
   awake: boolean;
+}
+
+/** A person's schooling, work and money (US$ at local purchasing power; monthly unless yearly). */
+export interface PersonMoney {
+  edu: string;
+  /** Degree under way: "Bachelor's · University of Iceland · 2 years left". */
+  studying?: string;
+  /** "Nurse", with where. */
+  job?: string;
+  where?: string;
+  /** Yearly pay before tax (current job, else the last one). */
+  wage: number;
+  working: boolean;
+  /** "Working", "Studying", "Looking for work · 4 mo", "Retired", ... */
+  status: string;
+  exp: number;
+  aptitude: string;
+  /** Own monthly income after tax. */
+  income: number;
+  peak: number;
+  cash: number;
+  loan: number;
+  /** Household: size, income and spending by kind, home, food. */
+  hh?: {
+    size: number;
+    income: number;
+    wages: number;
+    pensions: number;
+    benefits: number;
+    tax: number;
+    housing: number;
+    food: number;
+    transport: number;
+    tuition: number;
+    other: number;
+    loans: number;
+    spend: number;
+    savings: number;
+    tenure: string;
+    homeValue: number;
+    mortgage: number;
+    rent: number;
+    fed: number;
+    arrears: number;
+  };
+  hungry: boolean;
 }
 
 export interface TreeNode {
@@ -238,6 +294,7 @@ export interface WorldStatsMsg {
   history: { year: number; pop: number }[];
   chronicle: ChronicleLine[];
   favs: FavSummary;
+  econ: EconSummary;
 }
 
 /** Everyone the player has favourited, at a glance. */
@@ -259,6 +316,46 @@ export interface FavSummary {
 export interface PlacePerson extends PersonRef {
   role: string;
   years: number;
+  /** Job title and yearly pay, and net worth. */
+  job?: string;
+  wage?: number;
+  worth?: number;
+}
+
+/** Money and schooling across a place or group (US$ at local purchasing power). */
+export interface EconSummary {
+  adults: number;
+  working: number;
+  unemployed: number;
+  studying: number;
+  retired: number;
+  medianWage: number;
+  meanWage: number;
+  payroll: number;
+  medianIncome: number;
+  /** Net worth at the 10th, 25th, 50th, 75th, 90th, 99th percentile. */
+  wealth: number[];
+  totalWealth: number;
+  gini: number;
+  /** Schooling of people 25+, by level (none, high school, bachelor's, master's, doctorate). */
+  edu: number[];
+  homeless: number;
+  hungry: number;
+  poor: number;
+  households: number;
+  owners: number;
+  mortgaged: number;
+  renters: number;
+  studentDebt: number;
+  debtors: number;
+  jobs: { occ: number; title: string; count: number; wage: number }[];
+  /** Workers by sector, and the sectors' names. */
+  sectors: number[];
+  sectorNames: string[];
+  richest: { ref: PersonRef; v: number }[];
+  earners: { ref: PersonRef; v: number }[];
+  /** For a town: food costs against normal, share of food needs met nearby, health care, rent of a typical home. */
+  place?: { foodPrice: number; foodSupply: number; healthCare: number; rent: number; wageLevel: number };
 }
 
 /** A town (every region sharing its name in one country) or a whole country. */
@@ -310,6 +407,7 @@ export interface PlaceStatsMsg {
   countries?: { name: string; count: number; id: number }[];
   records: { label: string; ref?: PersonRef; value: string }[];
   favorites: PersonRef[];
+  econ?: EconSummary;
 }
 
 export interface RegionInfo {
@@ -378,6 +476,19 @@ export interface SkipSummaryMsg {
   divorces: number;
   breakUps: number;
   moved: number;
+  /** Money and schooling over the skip: [before, after] medians and counts. */
+  money: {
+    income: [number, number];
+    wealth: [number, number];
+    homeless: [number, number];
+    degrees: [number, number];
+    graduates: number;
+    freshmen: number;
+    promotions: number;
+    layoffs: number;
+    homesBought: number;
+    evictions: number;
+  };
   deathAge: number;
   oldestDeath: { id: number; name: string; age: number } | null;
   oldest: { id: number; name: string; age: number } | null;

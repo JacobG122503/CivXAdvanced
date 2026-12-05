@@ -14,6 +14,12 @@ export interface Tally {
   divorces: number;
   breakUps: number;
   moved: number;
+  graduates: number;
+  freshmen: number;
+  promotions: number;
+  layoffs: number;
+  homesBought: number;
+  evictions: number;
   deathAgeSum: number;
   deathAgeN: number;
   oldestDeath: { id: number; name: string; age: number } | null;
@@ -33,6 +39,11 @@ interface Snapshot {
   employment: number;
   stages: number[];
   towns: Map<number, number>;
+  /** Median yearly income of adults, median net worth, homeless, degree holders (share of 25+). */
+  income: number;
+  wealth: number;
+  homeless: number;
+  degrees: number;
 }
 
 function snapshot(sim: Sim): Snapshot {
@@ -52,15 +63,48 @@ function snapshot(sim: Sim): Snapshot {
     employment: c.adults ? c.employed / c.adults : 0,
     stages: c.stages.slice(),
     towns,
+    ...moneySnapshot(sim),
   };
+}
+
+function median(a: number[]) {
+  if (!a.length) return 0;
+  const s = Float64Array.from(a).sort();
+  return s[s.length >> 1];
+}
+
+function moneySnapshot(sim: Sim) {
+  const today = sim.clock.day;
+  const inc: number[] = [], wealth: number[] = [];
+  let homeless = 0, deg = 0, grown = 0;
+  for (const p of sim.alive) {
+    if (!p.housed && p.state !== 'MIGRATING') homeless++;
+    if (p.lifeStage !== 'ADULT' && p.lifeStage !== 'RETIRED') continue;
+    if (p.lastIncome > 0) inc.push(p.lastIncome);
+    wealth.push(p.cash - p.loan);
+    if (today - p.birthDay >= 25 * 365.2425) {
+      grown++;
+      if (p.edu >= 2) deg++;
+    }
+  }
+  return { income: median(inc), wealth: median(wealth), homeless, degrees: grown ? deg / grown : 0 };
 }
 
 export function startTally(sim: Sim): Tally {
   return {
     births: 0, deaths: 0, couples: 0, weddings: 0, divorces: 0, breakUps: 0, moved: 0, deathAgeSum: 0, deathAgeN: 0, oldestDeath: null,
+    graduates: 0, freshmen: 0, promotions: 0, layoffs: 0, homesBought: 0, evictions: 0,
     boys: new Map(), girls: new Map(), flows: new Map(),
     before: snapshot(sim),
   };
+}
+
+const DEGREE = ['', 'high school diploma', "bachelor's", "master's", 'doctorate'];
+/** "$1,250" / "$2.4M". */
+export function money(v: number): string {
+  const a = Math.abs(v), sign = v < 0 ? '-' : '';
+  if (a >= 1e6) return `${sign}${'$'}${(a / 1e6).toFixed(a >= 1e7 ? 0 : 1)}M`;
+  return `${sign}${'$'}${Math.round(a).toLocaleString('en-US')}`;
 }
 
 const top = (m: Map<string, number>, n: number) =>
@@ -153,6 +197,18 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
     divorces: t.divorces,
     breakUps: t.breakUps,
     moved: t.moved,
+    money: {
+      income: [b.income, after.income],
+      wealth: [b.wealth, after.wealth],
+      homeless: [b.homeless, after.homeless],
+      degrees: [b.degrees, after.degrees],
+      graduates: t.graduates,
+      freshmen: t.freshmen,
+      promotions: t.promotions,
+      layoffs: t.layoffs,
+      homesBought: t.homesBought,
+      evictions: t.evictions,
+    },
     deathAge: t.deathAgeN ? t.deathAgeSum / t.deathAgeN : 0,
     oldestDeath: t.oldestDeath,
     oldest,
@@ -201,6 +257,13 @@ function favStory(sim: Sim, start: number, label: (id: number) => string): SkipF
         out.splits++;
         facts.push(['Split up with ', sim.ref(e.arg)]);
       }
+    }
+    for (const e of during) {
+      if (e.kind === EV.GRADUATED && (e.arg & 7) >= 2) facts.push([`Earned a ${DEGREE[e.arg & 7]}${e.arg >>> 3 ? ` at ${reg.strings[e.arg >>> 3]}` : ''}`]);
+      else if (e.kind === EV.PROMOTED) facts.push([`Promoted to ${reg.strings[e.arg]}`]);
+      else if (e.kind === EV.BOUGHT_HOME) facts.push([`Bought a home for ${money(e.arg * 1000)}`]);
+      else if (e.kind === EV.EVICTED) facts.push(['Evicted']);
+      else if (e.kind === EV.INHERITED && reg.known(e.arg)) facts.push(['Inherited from ', sim.ref(e.arg)]);
     }
     const partner = reg.partner[id];
     if (partner > 0 && reg.known(partner) && reg.death[partner] !== ALIVE && reg.death[partner] >= start && (alive || reg.death[id] >= reg.death[partner]) && !reg.splitBy(id, partner, reg.death[partner]))

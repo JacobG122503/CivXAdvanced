@@ -2,9 +2,9 @@
  * The world panel: the big picture, places, favourites, records, names, and the chronicle of it
  * all; and the full view of any one town or country.
  */
-import type { PlaceStatsMsg, WorldStatsMsg } from '../shared/messages';
+import type { EconSummary, PlaceStatsMsg, WorldStatsMsg } from '../shared/messages';
 import { fmt, STAGE_COLORS } from '../render/layers';
-import { chip, esc, parts } from './people';
+import { chip, esc, parts, usd } from './people';
 
 export interface WorldActions {
   request(): void;
@@ -22,7 +22,7 @@ type PlaceRef = { kind: PlaceKind; id: number; group?: string };
 const g = (key: string) => `data-group="${esc(key)}"`;
 const enc = (x: string) => encodeURIComponent(x);
 
-const TABS = ['Overview', 'Places', 'Favorites', 'Records', 'Names', 'Chronicle'] as const;
+const TABS = ['Overview', 'Economy', 'Places', 'Favorites', 'Records', 'Names', 'Chronicle'] as const;
 type Tab = (typeof TABS)[number];
 const STAGE_NAMES = ['Babies', 'Children', 'Students', 'Adults', 'Retired'];
 
@@ -86,6 +86,75 @@ const bars = (rows: { label: string; value: number; extra?: string; attrs?: stri
     )
     .join('')}</div>`;
 };
+
+/** Bars of money amounts (wealth percentiles, pay by job). */
+const moneyBars = (rows: { label: string; value: number; extra?: string; attrs?: string }[]) => {
+  if (!rows.length) return '<div class="dim">—</div>';
+  const max = Math.max(...rows.map((r) => Math.abs(r.value)), 1);
+  return `<div class="hbars">${rows
+    .map(
+      (r) => `<div class="hb" ${r.attrs ?? ''}><span class="hl">${r.label}</span><span class="ht"><i class="${r.value < 0 ? 'neg' : ''}" style="width:${(Math.abs(r.value) / max) * 100}%"></i></span><span class="hv">${usd(r.value)}${r.extra ?? ''}</span></div>`,
+    )
+    .join('')}</div>`;
+};
+
+const EDU_LABELS = ['No diploma', 'High school', "Bachelor's", "Master's", 'Doctorate'];
+
+/** Money, work and schooling for the world, a town, a country or any group. */
+function econBlock(e: EconSummary | undefined, compact = false): string {
+  if (!e || !e.adults) return compact ? '' : '<div class="dim">—</div>';
+  const tile = (v: string, k: string, key = '') => `<div class="tile" ${key ? g(key) : ''}><b>${v}</b><span>${k}</span></div>`;
+  const pct = (n: number, of: number) => (of ? `${Math.round((n / of) * 100)}%` : '—');
+  const pl = e.place;
+  const eduTotal = e.edu.reduce((a, b) => a + b, 0);
+  const sectors = e.sectors
+    .map((count, s) => ({ s, count }))
+    .filter((x) => x.s > 0 && x.count > 0)
+    .sort((a, b) => b.count - a.count);
+  const pcts = ['10th', '25th', 'Median', '75th', '90th', '99th'];
+  const ranked = (title: string, list: EconSummary['richest'], suffix: string) =>
+    list.length ? `<section><h3>${title}</h3><div class="records">${list.map((x) => `<div class="rec rec2"><span class="rp">${chip(x.ref)}</span><span class="rv">${usd(x.v)}${suffix}</span></div>`).join('')}</div></section>` : '';
+  return `<div class="tiles four">
+      ${tile(usd(e.medianWage), 'median pay a year', 'working')}
+      ${tile(usd(e.medianIncome), 'median income a year')}
+      ${tile(usd(e.totalWealth), 'total savings')}
+      ${tile(e.gini.toFixed(2), 'income inequality (Gini)')}
+      ${tile(pct(e.working, e.adults - e.retired - e.studying), 'of adults working', 'working')}
+      ${tile(fmt(e.unemployed), 'looking for work', 'unemployed')}
+      ${tile(fmt(e.studying), 'at college', 'studying')}
+      ${tile(fmt(e.poor), 'in poverty')}
+      ${tile(fmt(e.homeless), 'without a home', 'homeless')}
+      ${tile(fmt(e.hungry), 'going hungry', 'hungry')}
+      ${tile(fmt(e.owners), 'homes owned outright', 'owners')}
+      ${tile(fmt(e.mortgaged), 'homes with a mortgage', 'mortgaged')}
+      ${tile(fmt(e.renters), 'homes rented', 'renters')}
+      ${tile(usd(e.studentDebt), 'student debt', 'debt')}
+      ${tile(fmt(e.debtors), 'with student loans', 'debt')}
+      ${tile(usd(e.payroll), 'paid in wages a year', 'working')}
+    </div>
+    ${
+      pl
+        ? `<div class="tiles four">
+      ${tile(`×${pl.foodPrice.toFixed(2)}`, 'food prices')}
+      ${tile(`${Math.round(pl.foodSupply * 100)}%`, 'food grown and sold nearby', 'sector:1')}
+      ${tile(`${Math.round(pl.healthCare * 100)}%`, 'health care', 'sector:7')}
+      ${tile(usd(pl.rent), 'rent for a family home a month')}
+    </div>`
+        : ''
+    }
+    <div class="cols">
+      <section><h3>Net worth</h3>${moneyBars(e.wealth.map((v, i) => ({ label: pcts[i], value: v, attrs: i === 0 ? g('poor') : i >= 4 ? g('rich') : '' })))}</section>
+      <section><h3>Schooling, 25 and over</h3>${bars(e.edu.map((v, i) => ({ label: EDU_LABELS[i], value: v, attrs: g(`edu:${i}`) })), eduTotal)}</section>
+    </div>
+    <div class="cols">
+      <section><h3>Most common jobs</h3>${moneyBars(e.jobs.map((j) => ({ label: `<a class="link">${esc(j.title)}</a>`, value: j.wage, extra: ` <small>${fmt(j.count)}</small>`, attrs: g(`job:${j.occ}`) })))}</section>
+      <section><h3>Workers by sector</h3>${bars(sectors.map((x) => ({ label: `<a class="link">${esc(e.sectorNames[x.s])}</a>`, value: x.count, attrs: g(`sector:${x.s}`) })), e.working)}</section>
+    </div>
+    <div class="cols">
+      ${ranked('Richest', e.richest, '')}
+      ${ranked('Top earners', e.earners, ' a year')}
+    </div>`;
+}
 
 function stageBar(stages: number[]) {
   const total = stages.reduce((x, y) => x + y, 0);
@@ -396,7 +465,7 @@ export function initWorld(a: WorldActions) {
     date.textContent = s.date.replace(/,.*$/, '');
     const keep = body.scrollTop;
     body.innerHTML =
-      tab === 'Overview' ? overview(s) : tab === 'Places' ? places(s) : tab === 'Favorites' ? favorites(s) : tab === 'Records' ? records(s) : tab === 'Names' ? names(s) : chronicle(s);
+      tab === 'Overview' ? overview(s) : tab === 'Economy' ? econBlock(s.econ) : tab === 'Places' ? places(s) : tab === 'Favorites' ? favorites(s) : tab === 'Records' ? records(s) : tab === 'Names' ? names(s) : chronicle(s);
     body.scrollTop = keep;
   }
 
@@ -415,7 +484,7 @@ export function initWorld(a: WorldActions) {
         <div id="place-content"></div>
         <h3>People <span id="place-count" class="dim"></span></h3>
         <div class="place-ctl"><input id="place-q" placeholder="Search names" autocomplete="off" spellcheck="false" />
-          <div class="seg">${[['age', 'Oldest'], ['young', 'Youngest'], ['name', 'Name'], ['newest', 'Newest']].map(([k, l]) => `<button data-psort="${k}" class="${psort === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+          <div class="seg">${[['age', 'Oldest'], ['young', 'Youngest'], ['name', 'Name'], ['newest', 'Newest'], ['pay', 'Top pay'], ['rich', 'Richest']].map(([k, l]) => `<button data-psort="${k}" class="${psort === k ? 'on' : ''}">${l}</button>`).join('')}</div>
         </div>
         <div id="place-people"></div>`;
     }
@@ -433,7 +502,10 @@ export function initWorld(a: WorldActions) {
     body.querySelector('#place-count')!.textContent = `${num(p.peopleTotal)}${pq ? ' found' : ''}`;
     body.querySelector('#place-people')!.innerHTML =
       p.people
-        .map((x) => `<div class="pprow">${chip(x)}<span class="dim">${esc(x.role)}</span><span class="dim">${x.years < 0 ? '' : x.years ? `${x.years} yr${x.years === 1 ? '' : 's'} here` : 'new'}</span></div>`)
+        .map((x) => {
+          const right = psort === 'pay' && x.wage ? `${usd(x.wage)} a year` : psort === 'rich' && x.worth != null ? usd(x.worth) : x.years < 0 ? '' : x.years ? `${x.years} yr${x.years === 1 ? '' : 's'} here` : 'new';
+          return `<div class="pprow">${chip(x)}<span class="dim">${esc(x.role)}${x.job ? ` · ${esc(x.job)}` : ''}</span><span class="dim">${right}</span></div>`;
+        })
         .join('') + (p.peopleTotal > p.people.length ? `<button class="more" data-act="more">Show more (${num(p.peopleTotal - p.people.length)} left)</button>` : '');
     body.scrollTop = keep;
   }
@@ -515,6 +587,7 @@ export function initWorld(a: WorldActions) {
       <h3>Population</h3>${popChart(history)}`
       }
       ${recs}
+      ${p.econ?.adults ? `<h3>Money &amp; work</h3>${econBlock(p.econ, true)}` : ''}
       <h3>Life stages</h3>${stageBar(p.stages)}
       ${gensAges}
       ${isGroup ? spread('Where they live') : ''}

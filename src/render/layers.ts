@@ -2,12 +2,13 @@
  * Every deck.gl layer, built from typed arrays (never from per-frame JS object reads).
  * Region detail (footprints, roads) is held per region and dropped when the region is demoted.
  */
-import { ArcLayer, PathLayer, ScatterplotLayer, SolidPolygonLayer, TextLayer } from '@deck.gl/layers';
+import { ArcLayer, IconLayer, PathLayer, ScatterplotLayer, SolidPolygonLayer, TextLayer } from '@deck.gl/layers';
 import type { Layer } from '@deck.gl/core';
 import type { RegionsMsg, SnapshotMsg } from '../shared/messages';
 import type { RegionRenderPayload, TileRenderPayload } from '../shared/types';
 import { lodFor } from './lod';
 import { CONFIG } from '../config';
+import { vehicleAtlas } from './vehicles';
 
 type RGBA = [number, number, number, number];
 
@@ -60,7 +61,12 @@ export class RenderState {
   regions = new Map<number, RegionGfx>();
   tiles = new Map<number, TileRenderPayload>();
   snapshot: SnapshotMsg | null = null;
-  agentColors = new Uint8Array(0);
+  /** People on foot (or at a place) and people driving, as indices into the snapshot. */
+  walk = { n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), colors: new Uint8Array(0) };
+  cars = { n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), colors: new Uint8Array(0), angle: new Float32Array(0) };
+  /** Households travelling off the map, by road and by air, as indices into the snapshot's trips. */
+  tripCars = { n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), angle: new Float32Array(0) };
+  planes = { n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), angle: new Float32Array(0) };
   regionMsg: RegionsMsg | null = null;
   personPath: Float64Array | null = null;
   personPos: [number, number] | null = null;
@@ -133,13 +139,68 @@ export class RenderState {
 
   setSnapshot(s: SnapshotMsg) {
     this.snapshot = s;
-    const cols = new Uint8Array(s.n * 4);
     const byState = this.toggles.colorBy === 'state';
+    let nc = 0;
+    for (let i = 0; i < s.n; i++) if (s.meta[i] & 64) nc++;
+    const W = { n: s.n - nc, idx: new Uint32Array(s.n - nc), pos: new Float64Array((s.n - nc) * 2), colors: new Uint8Array((s.n - nc) * 4) };
+    const C = { n: nc, idx: new Uint32Array(nc), pos: new Float64Array(nc * 2), colors: new Uint8Array(nc * 4), angle: new Float32Array(nc) };
+    let w = 0, c = 0;
     for (let i = 0; i < s.n; i++) {
       const m = s.meta[i];
-      cols.set(byState ? STATE_COLORS[m >> 3] : STAGE_COLORS[m & 7], i * 4);
+      const col = byState ? STATE_COLORS[(m >> 3) & 7] : STAGE_COLORS[m & 7];
+      if (m & 64) {
+        C.idx[c] = i;
+        C.pos[c * 2] = s.pos[i * 2];
+        C.pos[c * 2 + 1] = s.pos[i * 2 + 1];
+        C.colors.set(col, c * 4);
+        // deck.gl turns icons counter-clockwise; headings run clockwise from north.
+        C.angle[c] = -(s.heading[i] / 256) * 360;
+        c++;
+      } else {
+        W.idx[w] = i;
+        W.pos[w * 2] = s.pos[i * 2];
+        W.pos[w * 2 + 1] = s.pos[i * 2 + 1];
+        W.colors.set(col, w * 4);
+        w++;
+      }
     }
-    this.agentColors = cols;
+    this.walk = W;
+    this.cars = C;
+    let np = 0;
+    for (let j = 0; j < s.tripN; j++) if (s.trips[j * 4 + 3] === 1) np++;
+    const nr = s.tripN - np;
+    const TC = { n: nr, idx: new Uint32Array(nr), pos: new Float64Array(nr * 2), angle: new Float32Array(nr) };
+    const PL = { n: np, idx: new Uint32Array(np), pos: new Float64Array(np * 2), angle: new Float32Array(np) };
+    let a = 0, b = 0;
+    for (let j = 0; j < s.tripN; j++) {
+      const o = s.trips[j * 4 + 3] === 1 ? PL : TC;
+      const k = o === PL ? b++ : a++;
+      o.idx[k] = j;
+      o.pos[k * 2] = s.trips[j * 4];
+      o.pos[k * 2 + 1] = s.trips[j * 4 + 1];
+      o.angle[k] = -s.trips[j * 4 + 2];
+    }
+    this.tripCars = TC;
+    this.planes = PL;
+  }
+
+  /** The snapshot person behind a picked object, if any. */
+  pickedPerson(layerId: string, index: number): number | null {
+    const s = this.snapshot;
+    if (!s || index < 0) return null;
+    if (layerId === 'agents') return index < this.walk.n ? s.ids[this.walk.idx[index]] : null;
+    if (layerId === 'cars') return index < this.cars.n ? s.ids[this.cars.idx[index]] : null;
+    if (layerId === 'trip-cars') return index < this.tripCars.n ? s.tripIds[this.tripCars.idx[index]] : null;
+    if (layerId === 'planes') return index < this.planes.n ? s.tripIds[this.planes.idx[index]] : null;
+    return null;
+  }
+
+  /** Where a travelling household's first member is, if they're on their way off the map. */
+  tripPos(id: number): [number, number] | null {
+    const s = this.snapshot;
+    if (!s) return null;
+    for (let j = 0; j < s.tripN; j++) if (s.tripIds[j] === id) return [s.trips[j * 4], s.trips[j * 4 + 1]];
+    return null;
   }
 
   /** Footprint coordinates of one building (for the selection outline). */
@@ -353,13 +414,14 @@ export class RenderState {
       );
     }
 
-    // People.
+    // People: on foot, and in their cars.
     const s = this.snapshot;
     if (s && t.agents && lod.agents) {
+      const W = this.walk, C = this.cars;
       out.push(
         new ScatterplotLayer({
           id: 'agents',
-          data: { length: s.n, attributes: { getPosition: { value: s.pos, size: 2 }, getFillColor: { value: this.agentColors, size: 4, normalized: true } } },
+          data: { length: W.n, attributes: { getPosition: { value: W.pos, size: 2 }, getFillColor: { value: W.colors, size: 4, normalized: true } } },
           getRadius: lod.agentRadius,
           radiusUnits: 'pixels',
           stroked: true,
@@ -369,6 +431,72 @@ export class RenderState {
           pickable: true,
         } as never),
       );
+      if (C.n) {
+        const v = vehicleAtlas();
+        const common = {
+          data: {
+            length: C.n,
+            attributes: {
+              getPosition: { value: C.pos, size: 2 },
+              getColor: { value: C.colors, size: 4, normalized: true },
+              getAngle: { value: C.angle, size: 1 },
+            },
+          },
+          iconAtlas: v.atlas,
+          iconMapping: v.mapping,
+          getSize: 6.4,
+          sizeUnits: 'meters',
+          sizeMinPixels: lod.agentRadius * 3.6,
+          sizeMaxPixels: 110,
+          billboard: false,
+        };
+        out.push(new IconLayer({ ...common, id: 'cars-outline', getIcon: () => 'carOutline' } as never));
+        out.push(
+          new IconLayer({
+            id: 'cars',
+            ...common,
+            // A real car's length, but never smaller than a dot on screen.
+            getIcon: () => 'car',
+            pickable: true,
+          } as never),
+        );
+      }
+    }
+    // Households moving between towns off the map: cars on the road, planes in the air.
+    if (s && t.agents) {
+      const v = vehicleAtlas();
+      const TC = this.tripCars, PL = this.planes;
+      if (TC.n && this.zoom < 12.5) {
+        out.push(
+          new IconLayer({
+            id: 'trip-cars',
+            data: { length: TC.n, attributes: { getPosition: { value: TC.pos, size: 2 }, getAngle: { value: TC.angle, size: 1 } } },
+            iconAtlas: v.atlas,
+            iconMapping: v.mapping,
+            getIcon: () => 'car',
+            getColor: [255, 120, 90, 235],
+            getSize: 13,
+            sizeUnits: 'pixels',
+            billboard: false,
+            pickable: true,
+          } as never),
+        );
+      }
+      if (PL.n) {
+        out.push(
+          new IconLayer({
+            id: 'planes',
+            data: { length: PL.n, attributes: { getPosition: { value: PL.pos, size: 2 }, getAngle: { value: PL.angle, size: 1 } } },
+            iconAtlas: v.atlas,
+            iconMapping: v.mapping,
+            getIcon: () => 'plane',
+            getSize: 26,
+            sizeUnits: 'pixels',
+            billboard: false,
+            pickable: true,
+          } as never),
+        );
+      }
     }
     if (this.personPos) {
       out.push(

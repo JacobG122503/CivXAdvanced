@@ -5,6 +5,13 @@ import { STATES } from '../shared/types';
 
 export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+/** Money: $940, $12.4k, $1.2M, −$3.1k. */
+export function usd(n: number): string {
+  const a = Math.abs(n);
+  const s = a >= 1e9 ? `${(a / 1e9).toFixed(1)}B` : a >= 1e6 ? `${(a / 1e6).toFixed(a >= 1e7 ? 0 : 1)}M` : a >= 1e4 ? `${Math.round(a / 1000)}k` : a >= 1e3 ? `${(a / 1000).toFixed(1)}k` : String(Math.round(a));
+  return `${n < -0.5 ? '−' : ''}$${s}`;
+}
+
 /** A clickable person: ★ spawned, ♥ favourite, † dead. */
 export function chip(r: PersonRef, extra = '') {
   const marks = `${r.spawned ? '<i class="star" title="Spawned">★</i>' : ''}${r.fav ? '<i class="heart">♥</i>' : ''}`;

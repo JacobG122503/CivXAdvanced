@@ -5,7 +5,7 @@
 import { KIND_NAMES } from '../shared/types';
 import type { BuildingInfo, PersonInfo, PersonRef, RegionInfo } from '../shared/messages';
 import { KIND_COLORS, fmt } from '../render/layers';
-import { chip, dayBar, esc, inMinutes, parts, stateColor } from './people';
+import { chip, dayBar, esc, inMinutes, parts, stateColor, usd } from './people';
 
 export type Selection =
   | { kind: 'person'; id: number }
@@ -151,7 +151,7 @@ export function initInspector(a: InspectorActions) {
         ${p.alive ? `<dt>Lives in</dt><dd>${p.region ? `<a class="link" data-region="${p.region.id}">${esc(p.where ?? p.region.label)}</a>` : esc(p.where ?? '—')}${p.settled ? `<div class="dim">${parts(p.settled)}</div>` : ''}</dd>` : ''}
         ${p.alive && p.stage !== 'INFANT' && p.stage !== 'CHILD' ? `<dt>Household</dt><dd>${p.household.length ? `${p.household.length + 1} people` : 'Lives alone'}${p.income ? ` <span class="dim">· ${esc(p.income)}</span>` : ''}</dd>` : ''}
         ${p.alive ? `<dt>Home</dt><dd>${p.homeless ? '<span class="warn">No home</span>' : bLink(p.home)}</dd>` : ''}
-        ${p.alive && (p.work || p.stage === 'ADULT') ? `<dt>Work</dt><dd>${p.work ? bLink(p.work) : '<span class="warn">Looking for work</span>'}</dd>` : ''}
+        ${p.alive && (p.work || p.stage === 'ADULT') ? `<dt>Work</dt><dd>${p.work ? `${p.money?.job && p.money.working ? `${esc(p.money.job)} · ` : ''}${bLink(p.work)}` : p.money?.studying ? 'At college' : '<span class="warn">Looking for work</span>'}</dd>` : ''}
         ${p.alive && p.stage === 'RETIRED' && !p.work ? '<dt>Work</dt><dd>Retired</dd>' : ''}
         ${p.alive && p.school ? `<dt>School</dt><dd>${bLink(p.school)}</dd>` : ''}
         ${p.partner ? `<dt>${p.married ? (p.partner.sex === 'F' ? 'Wife' : 'Husband') : 'Partner'}</dt><dd>${chip(p.partner)}${p.married && p.marriedSince ? ` <span class="dim">married ${esc(yearOf(p.marriedSince))}</span>` : p.partnerSince ? ` <span class="dim">since ${esc(yearOf(p.partnerSince))}</span>` : ''}</dd>` : ''}
@@ -184,8 +184,55 @@ export function initInspector(a: InspectorActions) {
           .join('')}</ol>`
       : '';
 
-    el.innerHTML = head + now + btns + facts + tiles + section('family', 'Family', anyFamily ? family : '') + section('story', 'Life story', story);
+    el.innerHTML = head + now + btns + facts + tiles + section('money', 'Money & work', money(p)) + section('family', 'Family', anyFamily ? family : '') + section('story', 'Life story', story);
     el.scrollTop = keepScroll;
+  }
+
+  function money(p: PersonInfo): string {
+    const m = p.money;
+    if (!m) return '';
+    if (!p.alive) {
+      return `<dl class="kv"><dt>Education</dt><dd>${esc(m.edu)}</dd>${m.job || m.where ? `<dt>Last job</dt><dd>${esc(m.job ?? '')}${m.where ? `<div class="dim">${esc(m.where)}</div>` : ''}</dd>` : ''}</dl>`;
+    }
+    const grown = p.stage === 'ADULT' || p.stage === 'RETIRED';
+    const kv = `<dl class="kv">
+        <dt>Education</dt><dd>${esc(m.edu)}${m.studying ? `<div class="dim">${esc(m.studying)}</div>` : ''}</dd>
+        ${grown ? `<dt>Status</dt><dd>${m.status.startsWith('Looking') ? `<span class="warn">${esc(m.status)}</span>` : esc(m.status)}</dd>` : ''}
+        ${m.job && grown ? `<dt>${m.working ? 'Job' : 'Last job'}</dt><dd>${esc(m.job)}${m.where && m.working ? `<div class="dim">${esc(m.where)}</div>` : ''}</dd>` : ''}
+        ${m.wage > 0 && grown ? `<dt>${m.working ? 'Pay' : 'Last pay'}</dt><dd>${usd(m.wage)} a year${m.peak > m.wage * 1.05 ? ` <span class="dim">· peak ${usd(m.peak)}</span>` : ''}</dd>` : ''}
+        ${grown && m.income > 0 ? `<dt>Takes home</dt><dd>${usd(m.income)} a month</dd>` : ''}
+        ${grown && m.exp >= 1 ? `<dt>Experience</dt><dd>${m.exp} ${m.exp === 1 ? 'year' : 'years'}</dd>` : ''}
+        ${p.stage !== 'INFANT' ? `<dt>Aptitude</dt><dd>${esc(m.aptitude)}</dd>` : ''}
+        ${grown ? `<dt>Savings</dt><dd>${m.cash < 0 ? `<span class="warn">${usd(m.cash)}</span>` : usd(m.cash)}</dd>` : ''}
+        ${m.loan > 0 ? `<dt>Student loan</dt><dd>${usd(m.loan)}</dd>` : ''}
+        ${m.hungry ? '<dt>Food</dt><dd><span class="warn">Going hungry</span></dd>' : ''}
+      </dl>`;
+    const h = m.hh;
+    if (!h) return kv;
+    const rows: [string, number][] = [
+      ['Housing', h.housing], ['Food', h.food], ['Transport', h.transport], ['Tuition', h.tuition], ['Loans', h.loans], ['Everything else', h.other],
+    ];
+    const top = Math.max(h.income, h.spend, 1);
+    const line = (k: string, v: number, cls = '') =>
+      v > 0.5 ? `<div class="bud-row"><span>${k}</span><div class="bud-bar ${cls}"><div style="width:${Math.min(100, (v / top) * 100)}%"></div></div><b>${usd(v)}</b></div>` : '';
+    const left = h.income - h.spend;
+    const inc = [h.wages > 0.5 ? `wages ${usd(h.wages)}` : '', h.pensions > 0.5 ? `pensions ${usd(h.pensions)}` : '', h.benefits > 0.5 ? `benefits ${usd(h.benefits)}` : '', h.tax > 0.5 ? `tax −${usd(h.tax).slice(1)}` : '']
+      .filter(Boolean).join(' · ');
+    const home = h.tenure === 'No home'
+      ? '<span class="warn">No home</span>'
+      : `${esc(h.tenure)} · ${h.tenure === 'Rents' ? `${usd(h.rent)} a month` : `worth ${usd(h.homeValue)}`}${h.mortgage > 0 ? ` <span class="dim">· ${usd(h.mortgage)} left to pay</span>` : ''}`;
+    const budget = `<div class="budget">
+        <div class="bud-head"><span>Household of ${h.size} · a month</span><b class="${left < 0 ? 'warn' : ''}">${left >= 0 ? '+' : ''}${usd(left)}</b></div>
+        ${line('Income', h.income, 'in')}
+        ${inc ? `<div class="dim bud-note">${inc}</div>` : ''}
+        ${rows.map(([k, v]) => line(k, v)).join('')}
+      </div>
+      <dl class="kv">
+        <dt>Home</dt><dd>${home}${h.arrears > 0 ? `<div class="warn">${usd(h.arrears)} behind on rent</div>` : ''}</dd>
+        <dt>Family savings</dt><dd>${h.savings < 0 ? `<span class="warn">${usd(h.savings)}</span>` : usd(h.savings)}</dd>
+        ${h.fed < 0.97 ? `<dt>Food</dt><dd><span class="warn">${Math.round(h.fed * 100)}% of what they need</span></dd>` : ''}
+      </dl>`;
+    return kv + budget;
   }
 
   function region(r: RegionInfo) {

@@ -1,5 +1,5 @@
 /** A building in an ACTIVE region, with its roles, capacities and who uses it. */
-import { ROLE, type SimBuildings } from '../shared/types';
+import { ROLE, SECTOR, type SimBuildings } from '../shared/types';
 
 export class Building {
   /** Households living here (homes). */
@@ -27,7 +27,14 @@ export class Building {
     public jobCap: number,
     public schoolCap: number,
     public name: string | undefined,
-  ) {}
+    /** SECTOR of the jobs here. */
+    public sector = 0,
+  ) {
+    // A university building teaches: lecture halls and labs, a seat per ~7 m² of footprint.
+    this.collegeCap = sector === SECTOR.UNIVERSITY ? Math.max(60, Math.min(30000, Math.round(area / 7))) : 0;
+  }
+  /** Seats for college students (universities only). */
+  collegeCap: number;
 
   has(role: number) {
     return (this.roles & role) !== 0;
@@ -39,7 +46,7 @@ export class Building {
     return this.jobCap - this.workers.size;
   }
   get seatsFree() {
-    return this.schoolCap - this.students.size;
+    return (this.schoolCap || this.collegeCap) - this.students.size;
   }
   get pos(): [number, number] {
     return [this.cx, this.cy];
@@ -56,6 +63,7 @@ export function buildingsFromPayload(regionId: number, b: SimBuildings): Buildin
         b.roles[i] & ROLE.WORK ? b.jobCap[i] : 0,
         b.roles[i] & ROLE.SCHOOL ? b.schoolCap[i] : 0,
         b.names[i],
+        b.sector?.[i] ?? 0,
       ),
     );
   }

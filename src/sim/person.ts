@@ -60,6 +60,36 @@ export class Person {
   leisureStart = 0;
   leisureEnd = 0;
 
+  // ---- money, schooling, work (see economy.ts) ----
+  /** Aptitude for school and work, 0-1. */
+  talent = 0;
+  /** Highest schooling finished (EDU). */
+  edu = 0;
+  /** Degree being studied for (EDU), 0 if none; when it ends; where (string id). */
+  study = 0;
+  studyEnd = 0;
+  studyAt = 0;
+  /** Occupation (index into JOBS) of the current or last job; -1 = never worked. */
+  occ = -1;
+  /** Yearly gross pay of the current (or last) job, and the best ever. */
+  wage = 0;
+  peak = 0;
+  /** Savings (negative: debt) and student loans, US$. */
+  cash = 0;
+  loan = 0;
+  /** Years of work experience. */
+  exp = 0;
+  /** Day of the last raise. */
+  raiseDay = 0;
+  /** Schooling decisions made: 1 = high school, 2 = college. */
+  ebits = 0;
+  /** Months going hungry. */
+  hungry = 0;
+  /** Yearly income (after tax) at the last budget. */
+  lastIncome = 0;
+  /** Has a past (education, savings) worked out. */
+  econInit = false;
+
   constructor(
     public id: number,
     public sex: 'M' | 'F',

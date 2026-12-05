@@ -10,6 +10,7 @@ import { familyPool, firstName, pickPool, surnameFor } from './names';
 import { annualMortality, stageFor, type Person } from './person';
 import { EV, FLAG } from './registry';
 import { beginMigration, chooseDestination, tryMigrate, WHY } from './migration';
+import { bequeath, canAfford, career, healthRisk, inheritTalent, runBudget, startJob } from './economy';
 import type { Sim } from './sim';
 
 const L = CONFIG.life;
@@ -17,7 +18,7 @@ const L = CONFIG.life;
 export const per = (yearly: number, months: number) => 1 - Math.pow(1 - Math.min(0.999999, yearly), months / 12);
 const monthlyToYearly = (m: number) => 1 - Math.pow(1 - m, 12);
 /** Chance of dying within a check period (1, 3 or 6 months), by whole year of age. */
-const DEATH = new Map([1, 3, 6].map((months) => [months, Array.from({ length: 151 }, (_, a) => per(annualMortality(a), months))]));
+const DEATH = new Map([1, 3, 6, 12].map((months) => [months, Array.from({ length: 151 }, (_, a) => per(annualMortality(a), months))]));
 
 /** Yearly chance an adult moves to another town without being pushed, by age. */
 function moveRate(age: number) {
@@ -52,6 +53,14 @@ export function ensureAssignments(sim: Sim, p: Person) {
       if (s) sim.setSchool(p, s.id);
       else p.searchCooldown = sim.clock.day + 90;
     }
+  } else if (p.lifeStage === 'ADULT' && p.study) {
+    // At college: a seat at the university (or, with none loaded nearby, one in town).
+    if (p.workId != null) sim.setJob(p, null);
+    if (p.schoolId != null && sim.buildings.get(p.schoolId)?.collegeCap) return;
+    if (p.schoolId != null) sim.setSchool(p, null);
+    const u = sim.findCollege(at[0], at[1]);
+    if (u) sim.setSchool(p, u.id);
+    else p.schoolPending = true;
   } else {
     if (p.schoolId != null) sim.setSchool(p, null);
     if (p.lifeStage === 'ADULT') {
@@ -60,7 +69,8 @@ export function ensureAssignments(sim: Sim, p: Person) {
         if (j) {
           sim.setJob(p, j.id);
           p.unemployedMonths = 0;
-          sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(sim.buildingLabel(j.id)));
+          startJob(sim, p, j.sector);
+          sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(sim.jobLabel(p, sim.buildingLabel(j.id))));
         } else p.searchCooldown = sim.clock.day + 45;
       }
     } else if (p.workId != null) sim.setJob(p, null);
@@ -71,11 +81,17 @@ export function ensureAssignments(sim: Sim, p: Person) {
  * Dormant people keep the job and school they had; newcomers to a town that isn't loaded are
  * given one there if the town has room (the exact building is picked when it loads).
  */
-export function dormantAssignments(sim: Sim, p: Person) {
+export function dormantAssignments(sim: Sim, p: Person, months = 3) {
   const age = p.ageYears(sim.clock.day);
   p.lifeStage = stageFor(age);
   const s = p.lifeStage;
   if (s === 'CHILD' || s === 'STUDENT') {
+    if (p.workId != null) sim.setJob(p, null);
+    p.workPending = false;
+    if (p.schoolId == null) p.schoolPending = true;
+    return;
+  }
+  if (s === 'ADULT' && p.study) {
     if (p.workId != null) sim.setJob(p, null);
     p.workPending = false;
     if (p.schoolId == null) p.schoolPending = true;
@@ -88,16 +104,19 @@ export function dormantAssignments(sim: Sim, p: Person) {
     p.workPending = false;
     return;
   }
-  if (p.workId != null || p.workPending || !p.housed) return;
+  // Without a home, finding work is harder (but it's the way back to one).
+  if (p.workId != null || p.workPending || (!p.housed && !sim.rng.chance(0.7))) return;
   const r = sim.regions.get(p.regionId);
   if (!r) return;
   // Jobs in the town and within commuting distance: the town's own, or a share of the area's.
   const room = r.jobCap - r.employed;
-  if ((room > 0 || sim.rng.chance(0.15)) && sim.rng.chance(0.6)) {
+  // About 60% find work within three months (the odds scale with the time between checks).
+  if ((room > 0 || sim.rng.chance(0.15)) && sim.rng.chance(1 - Math.pow(0.4, months / 3))) {
     p.workPending = true;
     p.unemployedMonths = 0;
     r.employed++;
-    sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(`work in ${sim.label(r)}`));
+    startJob(sim, p, -1);
+    sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(sim.jobLabel(p, `work in ${sim.label(r)}`)));
   }
 }
 
@@ -107,7 +126,8 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
   const today = sim.clock.day;
   const age = p.ageYears(today);
 
-  if (rng.next() < DEATH.get(months)![Math.min(150, age)]) {
+  const region = sim.regions.get(p.regionId);
+  if (rng.next() < DEATH.get(months)![Math.min(150, age)] * healthRisk(sim, p, region)) {
     die(sim, p);
     return;
   }
@@ -115,13 +135,24 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
   if (age >= 100 && age % 5 === 0 && Math.floor((today - months * 30.4 - p.birthDay) / YEAR_DAYS) < age) sim.centenarian(p, age);
 
   const awake = p.aslot >= 0;
+  if (age >= 18 && p.lifeStage !== 'RETIRED') career(sim, p, age, months);
   if (awake) ensureAssignments(sim, p);
-  else dormantAssignments(sim, p);
+  else dormantAssignments(sim, p, months);
+  // The household's budget, about monthly (whichever member comes up first).
+  if (p.householdId != null) {
+    const hh = sim.households.get(p.householdId);
+    // Skipping years, half-yearly: each run covers all the months since.
+    if (hh && today - hh.lastBudget >= (sim.isFast() ? 180 : 28)) {
+      runBudget(sim, hh);
+      if (p.slot < 0) return;
+    }
+  }
 
   // Homeless and dormant (left behind when their town unloaded): settle back in if there's room.
   if (!awake && !p.housed && p.householdId != null && (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED')) {
     const r = sim.regions.get(p.regionId);
-    if (r && r.vacancy >= 1) sim.moveUnitToRegion(movingUnit(sim, p), r.id);
+    const unit = movingUnit(sim, p);
+    if (r && r.vacancy >= 1 && canAfford(sim, unit, r)) sim.moveUnitToRegion(unit, r.id);
   }
 
   const stage = p.lifeStage;
@@ -131,9 +162,15 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
   if (p.sex === 'F' && p.partnerId != null) couple(sim, p, age, months);
 
   let pressured = !p.housed;
+  // Living rough pushes people on much harder than being out of work, if they have the money to
+  // start over somewhere; the broke mostly stay and look for work first.
+  let push = pressured ? (canAfford(sim, [p], region, true) ? CONFIG.migration.pushMonthly : CONFIG.migration.jobPushMonthly) : 0;
   if (stage === 'ADULT') {
-    if (p.workId == null && !p.workPending) p.unemployedMonths += months;
-    else p.unemployedMonths = 0;
+    // Out of work since the last look (a job lost just now counts from now).
+    if (p.workId == null && !p.workPending && !p.study) {
+      const lost = sim.reg.lastEvent(p.id, EV.LAID_OFF);
+      p.unemployedMonths += today - lost < months * 30.4 ? Math.round((today - lost) / 30.4) : months;
+    } else p.unemployedMonths = 0;
     // Past 40 nobody is pushed out of a parent's home any more: skip the lookup.
     const withParents = age < 40 && livingWithParents(sim, p);
     if (withParents) p.homePressure += months;
@@ -154,12 +191,17 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
         if (kids < L.maxChildren && rng.chance(per(L.fertility * fall * (1 - kids * 0.12), months))) birth(sim, p, partner);
       }
     }
-    pressured ||= p.unemployedMonths >= 6 || (withParents && age >= 24 && p.homePressure >= 12);
+    // Long out of work, or stuck at the parents' while able to afford a place of their own.
+    const stuck = withParents && age >= 24 && p.homePressure >= 12 && canAfford(sim, [p], region);
+    if (!pressured && (p.unemployedMonths >= 6 || stuck)) {
+      pressured = true;
+      push = CONFIG.migration.jobPushMonthly;
+    }
   }
   if (p.slot >= 0) {
     // Partners decide together, so each of them counts half.
     const rate = moveRate(age) * (p.partnerId != null ? 0.5 : 1);
-    if ((pressured && rng.chance(per(monthlyToYearly(CONFIG.migration.pushMonthly), months))) || rng.chance(per(rate, months))) {
+    if ((pressured && rng.chance(per(monthlyToYearly(push), months))) || rng.chance(per(rate, months))) {
       tryMigrate(sim, p, pressured);
     }
   }
@@ -167,6 +209,8 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
 
 function leaveHome(sim: Sim, p: Person) {
   const unit = movingUnit(sim, p);
+  // A place of their own takes money: a deposit and pay that covers the rent.
+  if (!canAfford(sim, unit, sim.regions.get(p.regionId))) return;
   if (p.aslot >= 0) {
     const home = sim.findHome(sim.homePos(p), L.homeRadius);
     if (!home) return;
@@ -177,6 +221,15 @@ function leaveHome(sim: Sim, p: Person) {
     sim.moveUnitToRegion(unit, r.id);
   }
   for (const m of unit) sim.reg.event(m.id, sim.clock.day, EV.LEFT_HOME, m.regionId);
+}
+
+/** A living parent's household in the same town, to go back to. */
+function parentsHome(sim: Sim, p: Person) {
+  for (const id of [sim.reg.mother[p.id], sim.reg.father[p.id]]) {
+    const q = id ? sim.persons.get(id) : undefined;
+    if (q && q.householdId != null && q.housed && q.regionId === p.regionId && q.state !== 'MIGRATING') return sim.households.get(q.householdId);
+  }
+  return undefined;
 }
 
 /** The people who move with p: p, a partner in the same household, and their young children there. */
@@ -260,7 +313,8 @@ function moveIn(sim: Sim, a: Person, b: Person) {
     }
     return;
   }
-  // Both live with parents (or are homeless): find a place together.
+  // Both live with parents (or are homeless): find a place together, if they can afford one.
+  if (!canAfford(sim, [a, b], sim.regions.get(a.regionId))) return;
   if (a.aslot >= 0) {
     const home = sim.findHome(sim.homePos(a), L.homeRadius);
     if (home) sim.moveUnitToHome([a, b], home.id);
@@ -294,6 +348,8 @@ function birth(sim: Sim, mother: Person, father: Person) {
     mother: mother.id,
     father: father.id,
   });
+  inheritTalent(sim, baby, mother, father);
+  baby.econInit = true;
   region.stats.births++;
   sim.yearBirths++;
   sim.totalBirths++;
@@ -332,6 +388,8 @@ export function die(sim: Sim, p: Person) {
   sim.onDeath(p, age);
   p.state = 'DEAD';
   sim.removePerson(p);
+  // Savings (and the proceeds of a home nobody else lives in) go to the family; debts die with them.
+  bequeath(sim, p, p.cash);
 }
 
 
@@ -426,7 +484,14 @@ export function split(sim: Sim, a: Person, b: Person, married: boolean, together
   }
   const him = a.sex === 'M' ? a : b, her = him === a ? b : a;
   const leaver = rng.chance(kids ? 0.8 : 0.5) ? him : her;
-  if (leaver.aslot >= 0) {
+  if (!canAfford(sim, [leaver], sim.regions.get(leaver.regionId))) {
+    // No money for a place: back to the parents if they're around, else out.
+    const home = parentsHome(sim, leaver);
+    if (home) {
+      sim.moveToHousehold(leaver, home);
+      return;
+    }
+  } else if (leaver.aslot >= 0) {
     const home = sim.findHome(sim.homePos(leaver), L.homeRadius);
     if (home) {
       sim.moveUnitToHome([leaver], home.id);

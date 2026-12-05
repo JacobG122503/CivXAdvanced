@@ -37,14 +37,44 @@ server gets a second one racing it after a few seconds; the first good answer wi
   runs at once while the map fills in. The speed field takes any multiplier (1 = real time):
   click it, type, Enter. `↑`/`↓` in the field, or `+`/`-` on the map, double or halve it; space pauses.
   **Skip** jumps any number of years ahead as fast as the machine allows: life (ageing, births, deaths,
-  pairing, migration) runs on day steps with everyone at home, at about a microsecond and a half per
-  person per simulated year, the same speed from start to end. The bar shows the year reached and the
-  time left. When it ends, a report shows population
-  then and now, births, deaths, couples, weddings, divorces, moves between towns, towns' growth, age
-  groups, popular baby names, common family names and notable people, and what happened to each of
+  pairing, migration, school, work and money) runs on day steps with everyone at home: people off
+  the map are looked at once a year and those on it twice, each look covering the whole stretch, and
+  nothing is drawn or counted for the panels until it ends (a world of a million people skips a year
+  in about 4 seconds). The bar shows the year reached and the time left. When it ends, a report shows
+  population then and now, births, deaths, couples, weddings, divorces, moves between towns, median
+  income and net worth, degrees, homelessness, graduations, promotions, lost jobs, homes bought,
+  evictions, towns' growth, age groups, popular baby names, common family names and notable people,
+  and what happened to each of
   your favourites (partners, weddings, break-ups, children and grandchildren born, moves, work,
   death). Every name and town in it opens its full view. `Esc` or ■ stops a skip early (the report
   covers the years run).
+- **Money and work.** Every person has a talent (partly from their parents), schooling (none, high
+  school, bachelor's, master's, doctorate), an occupation from about 110 real jobs by sector and
+  rank, pay set by the job, schooling, experience, talent and the country's income level (GDP at
+  purchasing power), savings and any student loan. Workplaces get their sector from OSM tags (farms,
+  grocers, restaurants, shops, offices, industry, clinics, schools, universities, government, hotels,
+  transport, culture). Each household runs a monthly budget: wages after tax, pensions or benefits
+  in; rent or mortgage, food, transport, tuition, loan repayments and everything else out, in that
+  order. Married couples pool their money. Short of food money, they eat less and go hungry; three
+  months behind on rent, they're evicted (to family in town if there's room, else the street).
+  Households with steady pay, a deposit and a cushion buy their home with a 30-year mortgage. When
+  someone dies, their savings and home go to their partner, else their children.
+- **College.** High-school graduates go on to college by talent, family money and their parents'
+  schooling (free tuition where the country has it, student loans elsewhere). They study at a
+  university building on the map, in their town if it's big enough, in a city within 50 km, or move
+  to one. Some drop out; graduates can go on to a master's or a doctorate. A degree opens the higher
+  rungs of each trade: people are promoted with experience, and about 2.5% of jobs end each year.
+- **Towns need food and workers.** Each town's food price and supply come from the farm, grocery and
+  restaurant workers nearby and the country's farming; its health care from the health workers per
+  head. Little food sold nearby makes food dearer; poor health care, hunger and life on the street
+  raise the death rate. Job seekers lean towards the trades a town is short of, so towns staff their
+  grocers, kitchens, clinics and schools over time. Homes cost more in bigger places, and people only
+  take a place they can afford.
+- **Cars and planes.** Anyone driving (faster than walking along their route) is drawn as a car,
+  real size, turned to the road and tinted like their dot; click it for the driver. Households moving
+  between towns off the map are drawn as cars on the road (zoomed out) or, for long moves, as planes
+  flying the great circle between the towns after a few hours at the airport. Click one for who's
+  aboard. Moves decided overnight set off during the next day.
 - **Couples** get together, move in, and many marry within a few years; some split up (about a third
   of marriages end in divorce, unmarried couples part more often), and older couples rarely do. After
   a split one of them moves out (with children at home, usually him), and a partner living elsewhere
@@ -66,9 +96,14 @@ server gets a second one racing it after a few seconds; the first good answer wi
   they were born with if it changed, counts (children, grandchildren, descendants,
   siblings, ancestors, spawned ancestors, towns lived in, moves, years in this town), since when they've
   lived in their town and why they came, their household and what they live on (wage, partner's wage,
-  savings, pension), their family as clickable names, and their life story (born, moved out,
-  partnered, married, divorced or split up, name changes, jobs, children, moves with the reason for
-  each, losses, death). **Kill** (click twice)
+  savings, pension), their job title, **Money & work** (schooling and any degree under way, status,
+  job, pay a year, take-home pay a month, experience, aptitude, savings, student loan, hunger; their
+  household's month as bars: income by source and tax, then housing, food, transport, tuition, loans
+  and everything else, and what's left; their home: renting, or owned with its value and the
+  mortgage left; family savings), their family as clickable names, and their life story (born, moved
+  out, partnered, married, divorced or split up, name changes, jobs, college, degrees, promotions,
+  lost jobs, homes bought, mortgages paid off, evictions, inheritances, children, moves with the
+  reason for each, losses, death). **Kill** (click twice)
   ends a life on the spot. The
   dead keep a full panel too. ★ marks people you spawned. **Find** flies to them wherever they are and
   follows them (their town loads if it isn't loaded); **Follow** locks the camera on them. A region's
@@ -92,7 +127,11 @@ server gets a second one racing it after a few seconds; the first good answer wi
   generations, countries, towns, households, couples, married, divorced, singles, living alone,
   average age, age at death, work, school, retirement, homelessness, people you spawned, favourites,
   population over time (hover for any year), life stages, people per generation, age pyramid. Every
-  number, bar and slice opens the people behind it (see *Groups*). *Places*: every country and town by population; click one for its full
+  number, bar and slice opens the people behind it (see *Groups*). *Economy*: median pay and income,
+  total savings, inequality (Gini), work, job seekers, college students, poverty, homelessness,
+  hunger, homes owned outright, mortgaged and rented, student debt, the wage bill; net worth by
+  percentile; schooling of everyone 25 and over; the commonest jobs with their median pay; workers by
+  sector; the richest people and top earners. *Places*: every country and town by population; click one for its full
   view. *Favorites*: how many are alive and remembered, their average age, partners, children,
   descendants, the towns and countries they live in, their latest news, and all of them with what
   they're doing.
@@ -105,12 +144,15 @@ server gets a second one racing it after a few seconds; the first good answer wi
   town or country named in these views): people, households, people per household, living alone,
   average age, work, school, retirement, couples, singles, born here, homes and jobs filled,
   homelessness, people you spawned; births, deaths and moves in and out this year and last; its whole
-  population history; life stages, generations, age pyramid; where newcomers came from and where
+  population history; the same money and work figures as *Economy* (a town adds its food prices,
+  food grown and sold nearby, health care and rent); life stages, generations, age pyramid; where newcomers came from and where
   leavers went; a country's towns; favourites living there; local records; family names; every
   household with its members; and everyone who lives there, searchable and sorted by age, name or
-  newest arrival (all clickable). **Show on map** flies there; ← goes back.
+  newest arrival, top pay or wealth (all clickable). **Show on map** flies there; ← goes back.
 - **Groups**: a generation, a life stage, an age band (men or women), couples, the married, the
   divorced, singles, people living alone, workers, job seekers, pupils, the retired, the homeless,
+  a level of schooling, a job, a sector, college students, the hungry, home owners, renters, people
+  with a mortgage or student loans, people in debt, the richest and poorest tenth,
   your spawns, your favourites, a family name, a first name, the dead, everyone ever born. Each gets
   the same full view: notable people, life stages, generations, ages, where they live (or died) by
   town and country, family names, households, and every one of them searchable and sortable, each
@@ -214,6 +256,7 @@ person's story and family tree, and the world's records.
 | A\* (admissible heuristic), route queue with a per-tick budget, LRU route cache | `src/path/` |
 | Sim worker: fixed 1-minute step, analytic movement along timed polylines, day steps while skipping years | `src/sim/sim.ts`, `src/sim/simWorker.ts` |
 | Daily routine, life cycle, migration, families for new or converted worlds | `src/sim/schedule.ts`, `lifecycle.ts`, `migration.ts`, `families.ts` |
+| Economy: talent, schooling and college, jobs and pay, household budgets, homes and mortgages, inheritance, towns' food, health care and labour market, statistics | `src/sim/economy.ts` |
 | deck.gl layers from typed arrays, zoom LOD | `src/render/` |
 | UI panels: inspector, family tree (canvas), favourites and search, world stats and chronicle | `src/ui/` |
 
@@ -222,8 +265,8 @@ person's story and family tree, and the world's records.
 the region of a followed person and their migration destination. People there walk, drive and
 follow their day minute by minute, and their life is checked monthly. Everyone else is dormant:
 they keep their home, job and school (remembered by building id even while that building isn't
-loaded) and their life is checked every three months, about 1.6 µs per person-year, so a world of a
-million costs little. When a region comes into focus its people wake up in their homes and
+loaded) and their life is checked every three months (once a year while skipping), so a world of
+a million costs little. When a region comes into focus its people wake up in their homes and
 workplaces; when it leaves, they go dormant again. The registry of everyone who ever lived costs
 about 70 bytes a person, and saves are columns of typed arrays.
 
@@ -243,7 +286,10 @@ the seed + person + day). The same seed and actions give the same world, however
 
 - Multipolygon (relation) buildings are skipped; ordinary building ways are used.
 - Infants stay home. The inter-city network ignores one-way tags.
-- Agents are dots, not icons.
+- People on foot are dots; only drivers and travelling households are drawn as vehicles. Cars don't
+  queue at junctions or slow each other down.
+- Worlds saved before the economy get one on load: schooling, jobs, pay and savings to match each
+  person's age, and home ownership by the household's age.
 - Positions travel to the renderer as transferred typed arrays, not a `SharedArrayBuffer`. SAB needs
   cross-origin isolation headers, which would block the Esri tiles.
 - Pathfinding runs as a budgeted module inside the sim worker rather than its own worker, so the
