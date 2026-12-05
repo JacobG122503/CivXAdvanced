@@ -9,7 +9,7 @@ import { ROLE } from '../shared/types';
 import type { Region } from '../world/region';
 import { YEAR_DAYS } from './clock';
 import type { Household } from './household';
-import { firstName, surname } from './names';
+import { familyName, firstName, pickPool, surnameFor } from './names';
 import { annualMortality, type Person } from './person';
 import { Rng } from './rng';
 import type { Sim } from './sim';
@@ -23,6 +23,31 @@ export function cohortPop(c: Int32Array): number {
   let n = 0;
   for (let i = 0; i < c.length; i++) n += c[i];
   return n;
+}
+
+/**
+ * Add a cohort to life-stage counts (infant 0-4, child 5-11, student 12-17, adult 18-64, retired),
+ * splitting the 5-year bins that straddle a boundary. Returns the sum of ages, for averages.
+ */
+export function addCohortStages(c: Int32Array, stages: number[]): number {
+  let ageSum = 0;
+  for (let s = 0; s < 2; s++)
+    for (let b = 0; b < BINS; b++) {
+      const n = c[s * BINS + b];
+      if (!n) continue;
+      ageSum += n * (b * 5 + 2.5);
+      if (b === 0) stages[0] += n;
+      else if (b === 1) stages[1] += n;
+      else if (b === 2) {
+        stages[1] += n * 0.4;
+        stages[2] += n * 0.6;
+      } else if (b === 3) {
+        stages[2] += n * 0.6;
+        stages[3] += n * 0.4;
+      } else if (b <= 12) stages[3] += n;
+      else stages[4] += n;
+    }
+  return ageSum;
 }
 
 /** Adults 18+ in a cohort (bin 3 holds ages 15-19, of which 18 and 19 count). */
@@ -100,6 +125,10 @@ export function stepAggregate(sim: Sim, r: Region, rng: Rng): Int32Array | null 
   r.stats.deaths += deaths;
   sim.yearBirths += births;
   sim.yearDeaths += deaths;
+  if (sim.tally) {
+    sim.tally.births += births;
+    sim.tally.deaths += deaths;
+  }
 
   // Push: overflowing homes, missing jobs, and a little restlessness among the young.
   const overflowHH = Math.max(0, r.households - r.homeCap);
@@ -248,15 +277,16 @@ export function placeFamilies(sim: Sim, region: Region, families: Spec[][], rng:
     const home = vi < vacant.length ? vacant[vi] : null;
     const hh: Household = sim.newHousehold();
     if (home) sim.setHome(hh, home.id);
-    const last = surname(rng);
+    const pool = pickPool(rng, sim.nameMix(region));
+    const last = familyName(rng, pool);
     const adults: Person[] = [];
     const members: Person[] = [];
     for (const s of f) {
       const p = sim.createPerson({
         sex: s.sex,
         birthDay: today - s.age * YEAR_DAYS - rng.int(YEAR_DAYS),
-        first: firstName(rng, s.sex),
-        last,
+        first: firstName(rng, s.sex, pool),
+        last: surnameFor(last, s.sex),
         household: hh,
         at: home ? home.id : null,
         pos: home ? home.pos : near ?? region.center,
@@ -284,15 +314,15 @@ export function placeFamilies(sim: Sim, region: Region, families: Spec[][], rng:
 }
 
 /** AGGREGATE -> ACTIVE: turn the region's cohort into people living in its real homes. */
-export function hydrate(sim: Sim, region: Region): number {
+export function hydrate(sim: Sim, region: Region): Person[] {
   const n = cohortPop(region.cohort);
-  if (n === 0) return 0;
+  if (n === 0) return [];
   const rng = Rng.fromHash(CONFIG.seed, region.id, n, sim.clock.day);
   const families = familiesFromCohort(region.cohort, rng);
   const people = placeFamilies(sim, region, families, rng);
   region.cohort.fill(0);
   region.households = 0;
-  return people.length;
+  return people;
 }
 
 /** ACTIVE -> AGGREGATE: collapse a person into the region's cohort counts. */

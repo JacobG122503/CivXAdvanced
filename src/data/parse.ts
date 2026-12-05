@@ -8,7 +8,7 @@ import type {
   BBox, Places, RegionRenderPayload, RegionSimPayload, RoadData, TilePayload, TileRenderPayload,
 } from '../shared/types';
 import { KIND, ROLE } from '../shared/types';
-import { classifyBuilding, highwayClass, roadProps, rolesFromPoiTags, type Tags } from './tags';
+import { classifyAs, classifyBuilding, highwayClass, KIND_REMOVED, roadProps, rolesFromPoiTags, type Tags } from './tags';
 import { CONFIG } from '../config';
 import type { AddressPoint, ExtraBuilding } from './overture';
 
@@ -265,6 +265,8 @@ export interface ParsedRegion {
  */
 export function parseRegion(
   elements: OsmElement[], regionId: number, bbox: BBox, extras: ExtraBuilding[] = [], addresses: AddressPoint[] = [],
+  /** The user's corrections: building id → type (KIND_REMOVED drops it). */
+  edits: Map<number, number> = new Map(),
 ): ParsedRegion {
   const coord = nodeIndex(elements);
   const roadsWays: OsmWay[] = [];
@@ -374,6 +376,9 @@ export function parseRegion(
   const schoolHasBuilding = new Set<number>();
 
   const push = (p: Poly, cls: { roles: number; kind: number; homeCap: number; jobCap: number; schoolCap: number }, c: [number, number], area: number, name?: string) => {
+    const edit = edits.get(p.id);
+    if (edit === KIND_REMOVED) return;
+    if (edit != null) cls = classifyAs(edit, area);
     const i = ids.length;
     ids.push(p.id);
     cxs.push(c[0]);

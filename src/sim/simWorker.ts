@@ -30,7 +30,7 @@ function loop() {
       lastManage = now;
       sim.regions.update(now);
     }
-    if (now - lastSnap > 33) {
+    if (now - lastSnap > 33 && !sim.isFast()) {
       lastSnap = now;
       sim.postSnapshot();
     }

@@ -4,6 +4,7 @@
  * AGGREGATE - population tracked as cohort counts only; detail not in memory.
  * ACTIVE    - buildings, streets and individual people loaded and simulated.
  */
+import type { NameMix } from '../sim/names';
 import type { BBox, RegionState, RoadData } from '../shared/types';
 import { COHORT_SIZE } from '../sim/aggregate';
 
@@ -32,6 +33,8 @@ export class Region {
   capKnown = false;
 
   placeName = '';
+  /** Local name pools, looked up on first use. */
+  names?: NameMix;
   placePop = 0;
   placeLng: number;
   placeLat: number;

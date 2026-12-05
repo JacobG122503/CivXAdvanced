@@ -16,16 +16,18 @@ import { RegionManager, type View } from '../world/regionManager';
 import { MODE, RoadGraph } from '../world/roadGraph';
 import { GridIndex } from '../world/spatialIndex';
 import {
-  addPersonToCohort, BINS, binOf, cohortPop, COHORT_SIZE, hydrate, placeFamilies, regionPop, stepAggregate,
+  addCohortStages, addPersonToCohort, BINS, binOf, cohortPop, COHORT_SIZE, hydrate, placeFamilies, regionPop, stepAggregate,
 } from './aggregate';
 import { Clock, DAY, YEAR_DAYS } from './clock';
 import { Household } from './household';
-import { ensureAssignments, monthlyCheck } from './lifecycle';
-import { arriveHousehold, distributeAggregate } from './migration';
-import { firstName, surname } from './names';
+import { ensureAssignments, monthlyCheck, movingUnit } from './lifecycle';
+import { arriveHousehold, distributeAggregate, relocate } from './migration';
+import { familyName, firstName, namesAt, pickPool, surnameFor, type NameMix } from './names';
 import { Person, stageFor, type DeadRecord } from './person';
 import { Rng } from './rng';
 import { goalFor } from './schedule';
+import { classifyAs } from '../data/tags';
+import { startTally, summarize, type Tally } from './summary';
 
 type Post = (msg: AnyMsg, transfer?: Transferable[]) => void;
 
@@ -59,7 +61,6 @@ const SAVE_FORMAT = 'world-sim';
 export class Sim {
   rng: Rng;
   clock = new Clock(CONFIG.startYear);
-  speedIndex = CONFIG.defaultSpeedIndex;
   persons = new Map<number, Person>();
   alive: Person[] = [];
   households = new Map<number, Household>();
@@ -81,6 +82,7 @@ export class Sim {
   lagging = false;
   private lastDay = 0;
   private graphDirty = false;
+  private indexDirty = false;
   private aggBuckets: number[][] = [];
   seed: number;
   /** False until a world is created or loaded: no regions load, nothing runs. */
@@ -93,12 +95,14 @@ export class Sim {
   /** Sim seconds of a year skip still to run, and its size. */
   skipLeft = 0;
   skipTotal = 0;
+  /** Counts what happens during a year skip, for the summary at the end. */
+  tally: Tally | null = null;
 
   constructor(public post: Post, seed = CONFIG.seed) {
     this.seed = seed;
     this.rng = new Rng(seed);
     this.regions = new RegionManager(this);
-    this.clock.speed = CONFIG.speeds[this.speedIndex];
+    this.clock.speed = CONFIG.speed.default;
     this.lastDay = this.clock.day;
   }
 
@@ -170,6 +174,7 @@ export class Sim {
       if (hh.reservedHome != null) {
         const b = this.buildings.get(hh.reservedHome);
         if (b) b.reserved = Math.max(0, b.reserved - 1);
+        this.touchFree(b);
         hh.reservedHome = null;
       }
       this.setHome(hh, null);
@@ -184,6 +189,7 @@ export class Sim {
         const r = this.regions.get(b.regionId);
         if (r) r.occHomes--;
       }
+      this.touchFree(b);
     }
     hh.homeId = id;
     let regionId: number | null = null;
@@ -194,6 +200,7 @@ export class Sim {
         regionId = b.regionId;
         const r = this.regions.get(b.regionId);
         if (r) r.occHomes++;
+        this.touchFree(b);
       }
     }
     for (const m of hh.members) {
@@ -232,6 +239,7 @@ export class Sim {
         const r = this.regions.get(b.regionId);
         if (r) r.occJobs--;
       }
+      this.touchFree(b);
     }
     p.workId = id;
     if (id != null) {
@@ -240,18 +248,25 @@ export class Sim {
         b.workers.add(p.id);
         const r = this.regions.get(b.regionId);
         if (r) r.occJobs++;
+        this.touchFree(b);
       } else p.workId = null;
     }
   }
 
   setSchool(p: Person, id: number | null) {
     if (p.schoolId === id) return;
-    if (p.schoolId != null) this.buildings.get(p.schoolId)?.students.delete(p.id);
+    if (p.schoolId != null) {
+      const b = this.buildings.get(p.schoolId);
+      b?.students.delete(p.id);
+      this.touchFree(b);
+    }
     p.schoolId = id;
     if (id != null) {
       const b = this.buildings.get(id);
-      if (b) b.students.add(p.id);
-      else p.schoolId = null;
+      if (b) {
+        b.students.add(p.id);
+        this.touchFree(b);
+      } else p.schoolId = null;
     }
   }
 
@@ -272,6 +287,11 @@ export class Sim {
     const b = this.buildings.get(id);
     return b ? [b.cx, b.cy] : [0, 0];
   };
+
+  /** The local name pools of a region (by its own location, so names fit the place). */
+  nameMix(r: Region): NameMix {
+    return (r.names ??= namesAt(...r.center));
+  }
 
   findHome(pos: [number, number], radius: number, regionId?: number): Building | null {
     if (!this.roleIdx) return null;
@@ -324,23 +344,51 @@ export class Sim {
     const roads = this.regions.active().filter((r) => r.detail && r.roads).map((r) => r.roads!);
     const g = RoadGraph.build(roads, CONFIG.walkSpeed);
     this.router.setGraph(g);
-    let lat0 = 52;
-    if (g.nodeCount) lat0 = g.lat[0];
+    for (const b of this.buildings.values()) {
+      b.node = g.nearestNode(b.cx, b.cy, 1000);
+      b.leisureNear = null;
+    }
+    this.rebuildIndex();
+  }
+
+  /**
+   * Spatial indexes of homes, jobs and schools with room (so a search never wades through full
+   * buildings), and of leisure places.
+   */
+  private rebuildIndex() {
+    this.indexDirty = false;
+    const g = this.router.graph;
+    const lat0 = g?.nodeCount ? g.lat[0] : 52;
     const idx: RoleIndex = {
       home: new GridIndex(0.004, lat0),
       work: new GridIndex(0.004, lat0),
       school: new GridIndex(0.01, lat0),
       leisure: new GridIndex(0.004, lat0),
     };
+    this.roleIdx = idx;
     for (const b of this.buildings.values()) {
-      b.node = g.nearestNode(b.cx, b.cy, 1000);
       b.leisureNear = null;
-      if (b.roles & ROLE.HOME) idx.home.insert(b.id, b.cx, b.cy);
-      if (b.roles & ROLE.WORK) idx.work.insert(b.id, b.cx, b.cy);
-      if (b.roles & ROLE.SCHOOL) idx.school.insert(b.id, b.cx, b.cy);
+      b.freeFlags = 0;
+      this.touchFree(b);
       if (b.roles & ROLE.LEISURE) idx.leisure.insert(b.id, b.cx, b.cy);
     }
-    this.roleIdx = idx;
+  }
+
+  /** Keep a building's place in the vacancy indexes in step with its occupancy. */
+  touchFree(b: Building | undefined) {
+    const idx = this.roleIdx;
+    if (!b || !idx) return;
+    const want =
+      (b.has(ROLE.HOME) && b.homesFree > 0 ? 1 : 0) | (b.has(ROLE.WORK) && b.jobsFree > 0 ? 2 : 0) | (b.has(ROLE.SCHOOL) && b.seatsFree > 0 ? 4 : 0);
+    const diff = want ^ b.freeFlags;
+    if (!diff) return;
+    const grids: [number, GridIndex][] = [[1, idx.home], [2, idx.work], [4, idx.school]];
+    for (const [f, g] of grids) {
+      if (!(diff & f)) continue;
+      if (want & f) g.insert(b.id, b.cx, b.cy);
+      else g.remove(b.id, b.cx, b.cy);
+    }
+    b.freeFlags = want;
   }
 
   onRegionData(payload: RegionSimPayload) {
@@ -375,11 +423,15 @@ export class Sim {
     r.occHomes = 0;
     r.occJobs = 0;
     r.state = 'ACTIVE';
+    this.regions.activeChanged();
     r.detail = true;
     this.regions.touchCapacity(r);
-    this.rebuildWorld();
     this.reattach(r);
-    const n = hydrate(this, r);
+    this.rebuildWorld();
+    const people = hydrate(this, r);
+    // They appear wherever their routine has them right now: at work, at school, at home.
+    this.settle(people);
+    const n = people.length;
     if (n) r.everPopulated = true;
     this.post({ type: 'regionActivated', id: r.id, bbox: r.bbox, label: r.label, hydrated: n, buildings: list.length });
   }
@@ -444,6 +496,7 @@ export class Sim {
     r.detail = false;
     r.loading = false;
     r.state = 'AGGREGATE';
+    this.regions.activeChanged();
     r.occHomes = 0;
     r.occJobs = 0;
     r.residents = 0;
@@ -468,6 +521,7 @@ export class Sim {
     if (!this.started) return;
     if (this.interCity.dirty) this.interCity.rebuild();
     if (this.graphDirty) this.rebuildWorld();
+    else if (this.indexDirty) this.rebuildIndex();
     if (this.holding) {
       // The region manager requests regions once a second; wait for that, then for every download.
       if (performance.now() - this.holdSince < 1500 || this.anyLoading()) return;
@@ -499,8 +553,9 @@ export class Sim {
 
   /** Jump ahead: life, births, deaths and migration run on day steps; travel is skipped. */
   beginSkip(simSeconds: number) {
-    if (simSeconds <= 0) return;
+    if (!(simSeconds > 0)) return;
     if (!this.isFast()) {
+      this.tally = startTally(this);
       // Everyone in transit gets where they were going; migrations complete.
       this.skipLeft = simSeconds;
       this.router.filterQueue(() => false);
@@ -515,16 +570,26 @@ export class Sim {
   }
 
   endSkip() {
-    if (!this.isFast()) return;
+    if (!(this.skipTotal > 0)) return;
     this.skipLeft = 0;
     this.skipTotal = 0;
+    if (this.tally) {
+      this.post(summarize(this, this.tally));
+      this.tally = null;
+    }
     // Resume from wherever the routine says everyone is now.
+    this.settle(this.alive);
+  }
+
+  /** Put people straight where their routine has them at this moment. */
+  settle(people: Iterable<Person>) {
     const c = this.clock;
-    for (const p of this.alive) {
+    for (const p of people) {
       if (p.state === 'MIGRATING' || this.dormant(p)) continue;
       const goal = goalFor(this, p, c.minuteOfDay, c.day, c.weekend);
       const b = goal.b != null ? this.buildings.get(goal.b) : undefined;
       if (b) this.teleport(p, b, goal.state);
+      else p.state = goal.state;
     }
   }
 
@@ -580,6 +645,7 @@ export class Sim {
   private minuteStep() {
     const c = this.clock;
     const minute = c.minuteOfDay, day = c.day, weekend = c.weekend, now = c.t;
+    if (minute % 60 === 30) this.rehomeHomeless();
     const g = this.router.graph;
     for (let i = 0; i < this.alive.length; i++) {
       const p = this.alive[i];
@@ -663,7 +729,40 @@ export class Sim {
     p.state = 'COMMUTING';
   }
 
+  /**
+   * Homeless adults (with their partner and children) take a free home nearby, or else set off for a
+   * town with room. Runs every sim hour, and daily during a year skip.
+   */
+  private rehomeHomeless() {
+    const seen = new Set<number>();
+    const full = new Set<number>();
+    const stranded = new Map<number, Person[][]>();
+    for (const p of this.alive) {
+      if (p.homeId != null || p.state === 'MIGRATING' || seen.has(p.id) || this.dormant(p)) continue;
+      if (p.lifeStage !== 'ADULT' && p.lifeStage !== 'RETIRED') continue;
+      const unit = movingUnit(this, p);
+      for (const m of unit) seen.add(m.id);
+      if (!full.has(p.regionId)) {
+        const home = this.findHome([p.x, p.y], CONFIG.life.homeRadius);
+        if (home) {
+          this.moveUnitToHome(unit, home.id);
+          for (const m of unit) this.ensureAssignments(m);
+          continue;
+        }
+        full.add(p.regionId);
+      }
+      let list = stranded.get(p.regionId);
+      if (!list) stranded.set(p.regionId, (list = []));
+      list.push(unit);
+    }
+    for (const [rid, units] of stranded) {
+      const r = this.regions.get(rid);
+      if (r) relocate(this, units, r, r.center);
+    }
+  }
+
   private dayStep(day: number) {
+    this.rehomeHomeless();
     // Each person gets a life-cycle check about once a month, spread over the days.
     for (let i = day % 30; i < this.alive.length; i += 30) {
       const p = this.alive[i];
@@ -720,7 +819,7 @@ export class Sim {
     if (this.worldHistory.length > 500) this.worldHistory.shift();
   }
 
-  private countResidents() {
+  countResidents() {
     for (const r of this.regions.all()) r.residents = 0;
     for (const p of this.alive) {
       if (p.state === 'MIGRATING') continue;
@@ -733,16 +832,19 @@ export class Sim {
   // Speed / mode switches
   // =====================================================================
 
-  setSpeed(index: number) {
-    this.speedIndex = Math.max(0, Math.min(CONFIG.speeds.length - 1, index));
-    this.clock.speed = CONFIG.speeds[this.speedIndex];
+  setSpeed(v: number) {
+    const { min, max } = CONFIG.speed;
+    this.clock.speed = Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : CONFIG.speed.default;
   }
 
   // =====================================================================
   // User actions
   // =====================================================================
 
-  /** People appear exactly where the click was, each with the nearest free home, then follow their routine. */
+  /**
+   * People appear exactly where the click was, each with the nearest free home, then follow their
+   * routine. Whoever finds no home here sets off for nearby towns with room.
+   */
   spawn(m: { lng: number; lat: number; buildingId?: number; age?: number; sex?: 'M' | 'F'; count?: number }) {
     const r = this.regions.at(m.lng, m.lat);
     if (!r.detail) {
@@ -750,38 +852,47 @@ export class Sim {
       return;
     }
     const rng = this.rng;
-    const n = Math.max(1, Math.min(1000, Math.round(m.count ?? 1)));
+    const n = Math.max(1, Math.round(m.count ?? 1));
     const ids: number[] = [];
-    let homeless = 0;
+    const unhoused: Person[][] = [];
+    let full = false;
     for (let i = 0; i < n; i++) {
       const sex = m.sex ?? (rng.chance(0.5) ? 'M' : 'F');
       const age = m.age ?? Math.round(rng.range(18, 45));
+      const pool = pickPool(rng, this.nameMix(r));
       let home: Building | null = null;
       if (m.buildingId != null) {
         const b = this.buildings.get(m.buildingId);
         if (b && b.has(ROLE.HOME) && b.homesFree > 0) home = b;
       }
-      home ??= this.findHome([m.lng, m.lat], 3000);
+      if (!home && !full) {
+        home = this.findHome([m.lng, m.lat], CONFIG.life.homeRadius);
+        // Once nothing is left nearby, don't search again for everyone after.
+        if (!home) full = true;
+      }
       const hh = this.newHousehold();
       if (home) this.setHome(hh, home.id);
-      else homeless++;
       // A small scatter so a crowd doesn't draw as one dot.
       const s = n > 1 ? 0.00005 * Math.sqrt(n) : 0;
       const p = this.createPerson({
         sex,
         birthDay: this.clock.day - age * YEAR_DAYS - rng.int(YEAR_DAYS),
-        first: firstName(rng, sex),
-        last: surname(rng),
+        first: firstName(rng, sex, pool),
+        last: surnameFor(familyName(rng, pool), sex),
         household: hh,
         at: null,
         pos: [m.lng + rng.range(-s, s), m.lat + rng.range(-s, s) * 0.7],
         regionId: home ? home.regionId : r.id,
       });
-      this.ensureAssignments(p);
+      if (home) this.ensureAssignments(p);
+      else unhoused.push([p]);
       ids.push(p.id);
     }
     this.pinIfNew(r);
-    if (homeless) this.toast(n === 1 ? 'No vacant home' : `${homeless} homeless`, 'warn');
+    if (unhoused.length) {
+      // Whoever finds no home here heads for towns with room.
+      for (const [p] of relocate(this, unhoused, r, [m.lng, m.lat])) this.ensureAssignments(p);
+    }
     this.post({ type: 'spawned', ids });
   }
 
@@ -902,9 +1013,10 @@ export class Sim {
       type: 'clock',
       date: this.clock.format(),
       year: this.clock.year,
-      speedIndex: this.speedIndex,
+      speed: this.clock.speed,
       paused: this.clock.paused,
       holding: this.started && (this.holding || this.anyLoading()),
+      starting: this.started && this.holding,
       skip: this.skipLeft > 0 ? { done: 1 - this.skipLeft / this.skipTotal, years: Math.round(this.skipTotal / (365.2425 * DAY)) } : null,
       lagging: this.lagging,
     };
@@ -929,10 +1041,15 @@ export class Sim {
         if (p.workId != null) employed++;
       }
     }
+    let households = this.households.size;
     for (const r of this.regions.all()) {
       world += cohortPop(r.cohort);
+      ageSum += addCohortStages(r.cohort, stages);
       if (r.state === 'ACTIVE') activeN++;
-      else if (r.state === 'AGGREGATE') agg++;
+      else {
+        if (r.state === 'AGGREGATE') agg++;
+        households += r.households;
+      }
     }
     world += this.alive.length;
     const hits = this.router.hits, total = hits + this.router.misses;
@@ -947,8 +1064,8 @@ export class Sim {
       lastBirths: this.lastYearBirths,
       lastDeaths: this.lastYearDeaths,
       employment: adults ? employed / adults : 0,
-      avgAge: this.alive.length ? ageSum / this.alive.length : 0,
-      households: this.households.size,
+      avgAge: world ? ageSum / world : 0,
+      households,
       activeRegions: activeN,
       aggregateRegions: agg,
       knownRegions: this.regions.size,
@@ -957,7 +1074,7 @@ export class Sim {
       graphNodes: this.router.graph?.nodeCount ?? 0,
       interCityEdges: this.interCity.edgeCount,
       tiles: this.regions.tilesLoaded.size,
-      stages,
+      stages: stages.map(Math.round),
       history: this.worldHistory.slice(-120),
     };
     this.post(msg);
@@ -1126,6 +1243,45 @@ export class Sim {
     };
   }
 
+  /** The user corrected a building's type (KIND_REMOVED takes it off the map). */
+  setBuildingKind(id: number, kind: number) {
+    const b = this.buildings.get(id);
+    if (!b) return;
+    const cls = classifyAs(kind, b.area);
+    const r = this.regions.get(b.regionId);
+    if (r) {
+      r.homeCap += cls.homeCap - b.homeCap;
+      r.jobCap += cls.jobCap - b.jobCap;
+      r.schoolCap += cls.schoolCap - b.schoolCap;
+      this.regions.version++;
+    }
+    b.roles = cls.roles;
+    b.kind = kind;
+    b.homeCap = cls.homeCap;
+    b.jobCap = cls.jobCap;
+    b.schoolCap = cls.schoolCap;
+    // Whoever no longer fits moves out, to the nearest free home / job / school.
+    const over = (n: number, cap: number) => Math.max(0, n - cap);
+    for (const hid of [...b.households].slice(0, over(b.households.size, b.homeCap))) {
+      const hh = this.households.get(hid);
+      if (!hh) continue;
+      this.setHome(hh, null);
+      const home = this.findHome(b.pos, 5000);
+      if (home) this.setHome(hh, home.id);
+    }
+    for (const pid of [...b.workers].slice(0, over(b.workers.size, b.jobCap))) {
+      const p = this.persons.get(pid);
+      if (p) this.setJob(p, null);
+    }
+    for (const pid of [...b.students].slice(0, over(b.students.size, b.schoolCap))) {
+      const p = this.persons.get(pid);
+      if (p) this.setSchool(p, null);
+    }
+    this.indexDirty = true;
+    const info = this.buildingInfo(id);
+    if (info) this.post(info);
+  }
+
   buildingInfo(id: number): BuildingInfo | null {
     const b = this.buildings.get(id);
     if (!b) return null;
@@ -1194,7 +1350,7 @@ export class Sim {
       seed: this.seed,
       rng: this.rng.state(),
       clock: { t: this.clock.t, acc: this.clock.acc, startYear: this.clock.startYear },
-      speedIndex: this.speedIndex,
+      speed: this.clock.speed,
       nextPersonId: this.nextPersonId,
       nextHouseholdId: this.nextHouseholdId,
       yearBirths: this.yearBirths,
@@ -1235,6 +1391,7 @@ export class Sim {
     for (const x of s.regions) {
       const r = this.regions.getOrCreate(x.id);
       r.state = x.state;
+      this.regions.activeChanged();
       r.pinned = x.pinned;
       r.homeCap = x.homeCap;
       r.jobCap = x.jobCap;
@@ -1281,7 +1438,8 @@ export class Sim {
     for (const f of s.flows ?? []) this.flows.set(`${f.from}>${f.to}`, f);
     // Trips in progress can't be resumed without their routes: they finish now.
     for (const hh of [...this.households.values()]) if (hh.migrating) arriveHousehold(this, hh);
-    this.setSpeed(s.speedIndex ?? CONFIG.defaultSpeedIndex);
+    // Older saves kept an index into the old speed buttons.
+    this.setSpeed(s.speed ?? [1, 2, 5, 10, 50, 100][s.speedIndex ?? 0] ?? CONFIG.speed.default);
     for (const t of s.tiles ?? []) {
       this.regions.tilesRequested.add(t);
       this.post({ type: 'needTile', id: t, bbox: this.regions.tileGrid.bbox(t) });
@@ -1293,9 +1451,8 @@ export class Sim {
     for (const r of this.regions.active()) this.post({ type: 'regionDeactivated', id: r.id });
     this.seed = seed;
     this.rng = new Rng(seed);
-    this.speedIndex = CONFIG.defaultSpeedIndex;
     this.clock = Clock.at(new Date());
-    this.clock.speed = CONFIG.speeds[this.speedIndex];
+    this.clock.speed = CONFIG.speed.default;
     this.lastDay = this.clock.day;
     this.holding = false;
     this.fresh = false;
@@ -1360,7 +1517,7 @@ export class Sim {
         this.regions.tileFailed(m.id);
         break;
       case 'speed':
-        this.setSpeed(m.index);
+        this.setSpeed(m.value);
         break;
       case 'pause':
         this.clock.paused = m.paused;
@@ -1369,7 +1526,8 @@ export class Sim {
         this.spawn(m as never);
         break;
       case 'skip':
-        if (this.started && !this.holding) this.beginSkip(this.clock.yearsAhead(Math.max(0, Math.min(CONFIG.maxSkipYears, Math.round(+m.years || 0)))));
+        // Bounded only by the dates JavaScript can represent.
+        if (this.started && !this.holding) this.beginSkip(this.clock.yearsAhead(Math.max(0, Math.min(270000 - this.clock.year, Math.round(+m.years || 0)))));
         break;
       case 'cancelSkip':
         this.endSkip();
@@ -1390,6 +1548,9 @@ export class Sim {
         if (info) this.post(info);
         break;
       }
+      case 'setKind':
+        this.setBuildingKind(m.id, m.kind);
+        break;
       case 'follow':
         this.followId = m.id;
         break;

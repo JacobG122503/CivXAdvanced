@@ -17,8 +17,8 @@ export interface Goal {
 const L = CONFIG.life;
 
 export function goalFor(sim: Sim, p: Person, minute: number, day: number, weekend: boolean): Goal {
+  // Without a home, people still go to work or school; the rest of the day they stay put.
   const home = p.homeId;
-  if (home == null) return { b: null, state: 'AT_HOME' };
   const off = p.schedOffset;
   const wake = 6 * 60 + 30 + off;
   const bed = 22 * 60 + off;
@@ -36,7 +36,7 @@ export function goalFor(sim: Sim, p: Person, minute: number, day: number, weeken
   }
 
   // Today's leisure plan, made the first time it's needed.
-  if (p.planDay !== day) {
+  if (home != null && p.planDay !== day) {
     p.planDay = day;
     p.leisureId = null;
     // Seeded per person and day, so plans don't depend on when (or how often) they are asked for.

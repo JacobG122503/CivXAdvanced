@@ -18,7 +18,6 @@ export const KIND_COLORS: RGBA[] = [
   [205, 95, 255, 185], // school
   [60, 225, 120, 170], // leisure
   [70, 200, 95, 70], // park
-  [0, 210, 200, 165], // home + work
 ];
 export const STAGE_COLORS: RGBA[] = [
   [255, 160, 215, 255],
@@ -42,6 +41,7 @@ const ROAD_COLOR = (cls: number): RGBA =>
 
 export interface Toggles {
   kinds: boolean[];
+  outlines: boolean;
   roads: boolean;
   interCity: boolean;
   flows: boolean;
@@ -66,7 +66,8 @@ export class RenderState {
   personPos: [number, number] | null = null;
   selectedBuilding: { coords: Float64Array } | null = null;
   toggles: Toggles = {
-    kinds: [true, true, true, true, true, true, true],
+    kinds: [true, true, true, true, true, true],
+    outlines: false,
     roads: true,
     interCity: true,
     flows: true,
@@ -111,6 +112,18 @@ export class RenderState {
       for (let v = p.bStart[i]; v < p.bStart[i + 1]; v++) c.set(col, v * 4);
     }
     return c;
+  }
+
+  /** A building's type changed (255 = removed). */
+  setBuildingKind(id: number, kind: number) {
+    for (const g of this.regions.values()) {
+      const i = g.p.bIds.indexOf(id);
+      if (i < 0) continue;
+      g.p.bKind[i] = kind;
+      g.colors = this.buildingColors(g.p);
+      this.version++;
+      return;
+    }
   }
 
   refreshBuildingColors() {
@@ -177,7 +190,7 @@ export class RenderState {
           updateTriggers: { getFillColor: v },
         } as never),
       );
-      if (lod.outlines) {
+      if (t.outlines && lod.outlines) {
         out.push(
           new PathLayer({
             id: `bldo-${rid}`,

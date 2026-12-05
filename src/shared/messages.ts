@@ -16,10 +16,13 @@ export interface ClockMsg {
   type: 'clock';
   date: string;
   year: number;
-  speedIndex: number;
+  /** Sim seconds per real second. */
+  speed: number;
   paused: boolean;
   /** Waiting for the start regions to load. */
   holding: boolean;
+  /** A new or resumed world waiting for its first regions. */
+  starting: boolean;
   /** A year skip in progress. */
   skip: { done: number; years: number } | null;
   lagging: boolean;
@@ -143,4 +146,32 @@ export interface BuildingInfo {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+/** The report at the end of a year skip; pairs are [before, after]. */
+export interface SkipSummaryMsg {
+  type: 'skipSummary';
+  from: string;
+  to: string;
+  years: number;
+  world: [number, number];
+  individuals: [number, number];
+  households: [number, number];
+  avgAge: [number, number];
+  employment: [number, number];
+  stages: [number[], number[]];
+  births: number;
+  deaths: number;
+  couples: number;
+  moved: number;
+  deathAge: number;
+  oldestDeath: { name: string; age: number } | null;
+  oldest: { name: string; age: number } | null;
+  mostKids: { name: string; count: number } | null;
+  biggest: { name: string; size: number } | null;
+  boys: { name: string; count: number }[];
+  girls: { name: string; count: number }[];
+  surnames: { name: string; count: number }[];
+  towns: { name: string; before: number; after: number }[];
+  flows: { from: string; to: string; count: number }[];
+}
+
 export type AnyMsg = { type: string; [k: string]: any };

@@ -7,8 +7,8 @@ export type BBox = [number, number, number, number];
 export const ROLE = { HOME: 1, WORK: 2, SCHOOL: 4, LEISURE: 8 } as const;
 
 /** Display category of a building (one per building, for colouring). */
-export const KIND = { OTHER: 0, HOME: 1, WORK: 2, SCHOOL: 3, LEISURE: 4, PARK: 5, MIXED: 6 } as const;
-export const KIND_NAMES = ['Other', 'Home', 'Workplace', 'School', 'Leisure', 'Park', 'Home + work'];
+export const KIND = { OTHER: 0, HOME: 1, WORK: 2, SCHOOL: 3, LEISURE: 4, PARK: 5 } as const;
+export const KIND_NAMES = ['Other', 'Home', 'Workplace', 'School', 'Leisure', 'Park'];
 
 /** Highway classes kept for routing, in index order. */
 export const HIGHWAY_CLASSES = [

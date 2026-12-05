@@ -5,6 +5,7 @@
 type Stage = 'queued' | 'cache' | 'osm' | 'buildings' | 'parse';
 
 interface Job {
+  born: number;
   stage: Stage;
   stageStart: number;
   done: number;
@@ -71,17 +72,23 @@ export function initLoading() {
     return s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   };
 
+  /** A new batch starts from zero (the bar only holds its ground within one batch). */
+  const startBatch = (now: number) => {
+    batchStart = now;
+    shownPct = 0;
+  };
+
   return {
     queued(id: number) {
-      if (!jobs.size) batchStart = performance.now();
-      if (!jobs.has(id)) jobs.set(id, { stage: 'queued', stageStart: performance.now(), done: 0, total: 0, text: '' });
+      if (!jobs.size) startBatch(performance.now());
+      if (!jobs.has(id)) jobs.set(id, { born: performance.now(), stage: 'queued', stageStart: performance.now(), done: 0, total: 0, text: '' });
     },
     status(id: number, stage: Stage, text: string, done = 0, total = 0) {
       const now = performance.now();
       let j = jobs.get(id);
       if (!j) {
-        if (!jobs.size) batchStart = now;
-        jobs.set(id, (j = { stage, stageStart: now, done, total, text }));
+        if (!jobs.size) startBatch(now);
+        jobs.set(id, (j = { born: now, stage, stageStart: now, done, total, text }));
       }
       if (j.stage !== stage) {
         close(j, now);
@@ -104,23 +111,36 @@ export function initLoading() {
     get active() {
       return jobs.size > 0;
     },
-    /** Redraw; `holding` keeps the screen up while the sim waits for its first requests. */
+    /** Redraw; `holding` keeps the screen up while a new or resumed world waits for its first regions. */
     render(holding: boolean) {
-      const visible = jobs.size > 0 || holding;
+      // Loads from the cache finish in well under a second: don't flash the screen for them.
+      const t = performance.now();
+      let slow = false;
+      for (const j of jobs.values()) if (t - j.born > 900 || j.stage === 'osm' || j.stage === 'buildings') slow = true;
+      const visible = slow || holding;
       el.classList.toggle('hidden', !visible);
       if (!visible) {
         shownPct = 0;
         return;
       }
       const now = performance.now();
+      if (!jobs.size) {
+        // Waiting for the first requests: nothing to measure yet.
+        shownPct = 0;
+        bar.style.width = '0%';
+        pct.textContent = '';
+        stageEl.textContent = 'Starting';
+        etaEl.textContent = '';
+        return;
+      }
       let eta = 0;
       let current: Job | null = null;
       for (const j of jobs.values()) {
         eta += remaining(j, now);
         if (!current || (current.stage === 'queued' && j.stage !== 'queued')) current = j;
       }
-      const spent = jobs.size ? (now - batchStart) / 1000 : 0;
-      const p = jobs.size ? Math.min(0.99, spent / (spent + eta)) : 0.99;
+      const spent = (now - batchStart) / 1000;
+      const p = Math.min(0.99, spent / (spent + eta));
       // Never move backwards when an estimate grows.
       shownPct = Math.max(shownPct, p);
       bar.style.width = `${(shownPct * 100).toFixed(1)}%`;
@@ -135,7 +155,7 @@ export function initLoading() {
             : st === 'osm' && /retry|waiting/.test(current!.text)
               ? `Streets and places (${current!.text})`
               : 'Streets and places') + n;
-      etaEl.textContent = jobs.size ? `${fmt(eta)} left` : '';
+      etaEl.textContent = `${fmt(eta)} left`;
     },
   };
 }

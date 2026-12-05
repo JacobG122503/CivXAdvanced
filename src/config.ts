@@ -18,6 +18,8 @@ export const CONFIG = {
   maxActiveRegions: 4,
   /** Camera zoom at or above which the regions under the view become ACTIVE. */
   activateZoom: 14,
+  /** Background downloads into the cache: neighbours, the view at mid zoom, and nearby towns. */
+  prefetch: { max: 40, townKm: 25, minTownPop: 300 },
   /** An ACTIVE region nobody needs any more is demoted after this many real seconds. */
   demoteGraceSec: 6,
 
@@ -35,12 +37,10 @@ export const CONFIG = {
   startYear: 2026,
   /** Sim seconds per fixed step. */
   stepSeconds: 60,
-  /** Sim seconds per real second for each speed button. */
-  speeds: [1, 2, 5, 10, 50, 100],
-  defaultSpeedIndex: 0,
-  /** Year skips run on day steps with everyone at home; this much CPU per frame, ms. */
-  skipBudgetMs: 30,
-  maxSkipYears: 500,
+  /** Sim seconds per real second: typed into the top bar. */
+  speed: { default: 1, min: 0.001, max: Infinity },
+  /** Year skips run on day steps with everyone at home, in slices of this much CPU, ms. */
+  skipBudgetMs: 120,
 
   // ---------- movement ----------
   walkSpeed: 1.4,

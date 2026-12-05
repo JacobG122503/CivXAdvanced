@@ -63,7 +63,9 @@ export class Clock {
   format(): string {
     const d = calendar(this.startYear, this.t + this.acc);
     const p2 = (n: number) => String(n).padStart(2, '0');
-    return `${WEEKDAYS[(d.getUTCDay() + 6) % 7]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}`;
+    const h = d.getUTCHours();
+    const time = `${h % 12 || 12}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())} ${h < 12 ? 'AM' : 'PM'}`;
+    return `${WEEKDAYS[(d.getUTCDay() + 6) % 7]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${time}`;
   }
 
   /** Calendar date of an absolute sim day, e.g. "3 Mar 2031". */

@@ -134,9 +134,33 @@ export function classifyBuilding(t: Tags, areaM2: number, ctx: BuildingContext):
   return { roles, kind: kindOf(roles), homeCap, jobCap, schoolCap };
 }
 
+/** Removed by the user: not drawn, not used. */
+export const KIND_REMOVED = 255;
+
+/** Roles and capacities for a building the user has set to a type by hand. */
+export function classifyAs(kind: number, areaM2: number): Classified {
+  const none = { roles: 0, kind, homeCap: 0, jobCap: 0, schoolCap: 0 };
+  switch (kind) {
+    case KIND.HOME:
+      return { ...none, roles: ROLE.HOME, homeCap: areaM2 < 250 ? 1 : Math.max(1, Math.round(areaM2 / 95)) };
+    case KIND.WORK:
+      return { ...none, roles: ROLE.WORK, jobCap: clamp(Math.round(areaM2 / 35), 2, 4000) };
+    case KIND.SCHOOL: {
+      const seats = clamp(Math.round(areaM2 / 9), 40, 2500);
+      return { ...none, roles: ROLE.SCHOOL | ROLE.WORK, schoolCap: seats, jobCap: Math.max(5, Math.round(seats / 12)) };
+    }
+    case KIND.LEISURE:
+      return { ...none, roles: ROLE.LEISURE | ROLE.WORK, jobCap: clamp(Math.round(areaM2 / 60), 2, 400) };
+    case KIND.PARK:
+      return { ...none, roles: ROLE.LEISURE };
+    default:
+      return none;
+  }
+}
+
 export function kindOf(roles: number): number {
   if (roles & ROLE.SCHOOL) return KIND.SCHOOL;
-  if (roles & ROLE.HOME && roles & (ROLE.WORK | ROLE.LEISURE)) return KIND.MIXED;
+  // A flat above a shop is drawn as a home (people live there); it still offers jobs.
   if (roles & ROLE.HOME) return KIND.HOME;
   if (roles & ROLE.LEISURE && !(roles & ROLE.WORK)) return KIND.LEISURE;
   if (roles & ROLE.LEISURE) return KIND.LEISURE;

@@ -10,6 +10,8 @@ export class Building {
   students = new Set<number>();
   /** Nearest road graph node (access point), -1 if none. */
   node = -1;
+  /** Which vacancy indexes (1 home, 2 work, 4 school) currently list this building. */
+  freeFlags = 0;
   /** Nearby leisure destinations, filled on first use. */
   leisureNear: number[] | null = null;
 

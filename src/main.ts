@@ -10,10 +10,11 @@ import { idbDelete, idbGet, idbPut, SAVE_STORE } from './data/cache';
 import { buffersOf } from './data/parse';
 import { createMap, setLabels } from './render/map';
 import { KIND_COLORS, RenderState, STAGE_COLORS, STATE_COLORS } from './render/layers';
-import type { AnyMsg, ClockMsg, RegionsMsg, SnapshotMsg, StatsMsg } from './shared/messages';
+import type { AnyMsg, ClockMsg, RegionsMsg, SnapshotMsg, StatsMsg , SkipSummaryMsg } from './shared/messages';
 import { KIND_NAMES } from './shared/types';
 import { initControls } from './ui/controls';
 import { initHud } from './ui/hud';
+import { initSummary } from './ui/summary';
 import { initInspector, type Selection } from './ui/inspector';
 import { initDocks, initSpawn } from './ui/spawn';
 import { initLoading } from './ui/loading';
@@ -41,18 +42,28 @@ const send = (m: AnyMsg, transfer: Transferable[] = []) => sim.postMessage(m, tr
 // ---------------------------------------------------------------- UI pieces
 
 const controls = initControls({
-  speed: (index) => send({ type: 'speed', index }),
+  speed: (value) => send({ type: 'speed', value }),
   pause: (paused) => send({ type: 'pause', paused }),
   skip: (years) => send({ type: 'skip', years }),
   cancelSkip: () => send({ type: 'cancelSkip' }),
 });
 const hud = initHud();
+const summary = initSummary();
 const spawn = initSpawn();
 const loadScreen = initLoading();
-let holding = false;
+let starting = false;
 /** Regions dropped while loading: their late progress reports don't count. */
 const dropped = new Set<number>();
 initDocks(['tools', 'inspector', 'hud']);
+// The user's building-type corrections, applied to every later load.
+const EDITS_KEY = 'ws.buildingEdits';
+const buildingEdits: Record<number, number> = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(EDITS_KEY) ?? '{}');
+  } catch {
+    return {};
+  }
+})();
 const inspector = initInspector({
   selectPerson: (id) => select({ kind: 'person', id }),
   selectRegion: (id) => select({ kind: 'region', id }),
@@ -65,7 +76,17 @@ const inspector = initInspector({
   pin: (id, pinned) => send({ type: 'pin', id, pinned }),
   flyTo: (pos, zoom) => map.flyTo({ center: pos, zoom: zoom ?? map.getZoom(), duration: 1200 }),
   close: () => select(null),
+  setKind: (id, kind) => {
+    buildingEdits[id] = kind;
+    localStorage.setItem(EDITS_KEY, JSON.stringify(buildingEdits));
+    loader.postMessage({ type: 'edits', edits: buildingEdits });
+    rs.setBuildingKind(id, kind);
+    send({ type: 'setKind', id, kind });
+    if (kind === 255) select(null);
+    dirty = true;
+  },
 });
+loader.postMessage({ type: 'edits', edits: buildingEdits });
 
 function select(s: Selection) {
   selection = s;
@@ -130,36 +151,54 @@ function loadingText(): string {
 function refreshLoading() {
   document.getElementById('loading')!.textContent = loadScreen.active ? '' : loadingText();
 }
-setInterval(() => loadScreen.render(!picking && holding), 250);
+setInterval(() => loadScreen.render(!picking && starting), 250);
 
-// Layer toggles and legend.
+// Layer toggles and legend, remembered across launches.
+const LAYERS_KEY = 'ws.layers';
+const layerPrefs: { labels: boolean } = { labels: true };
+try {
+  const saved = JSON.parse(localStorage.getItem(LAYERS_KEY) ?? '{}');
+  const t = rs.toggles as unknown as Record<string, unknown>;
+  for (const k of Object.keys(t)) if (k in saved && typeof saved[k] === typeof t[k]) t[k] = saved[k];
+  if (Array.isArray(saved.kinds)) rs.toggles.kinds = rs.toggles.kinds.map((v, i) => (typeof saved.kinds[i] === 'boolean' ? saved.kinds[i] : v));
+  if (typeof saved.labels === 'boolean') layerPrefs.labels = saved.labels;
+} catch {
+  /* defaults */
+}
+const saveLayers = () => localStorage.setItem(LAYERS_KEY, JSON.stringify({ ...rs.toggles, ...layerPrefs }));
 const kindBox = document.getElementById('kind-toggles')!;
 KIND_NAMES.forEach((name, k) => {
   const c = KIND_COLORS[k];
   const b = document.createElement('button');
   b.className = 'chip';
   b.innerHTML = `<i style="background:rgb(${c[0]},${c[1]},${c[2]})"></i>${name}`;
+  b.classList.toggle('off', !rs.toggles.kinds[k]);
   b.onclick = () => {
     rs.toggles.kinds[k] = !rs.toggles.kinds[k];
     b.classList.toggle('off', !rs.toggles.kinds[k]);
     rs.refreshBuildingColors();
+    saveLayers();
     dirty = true;
   };
   kindBox.appendChild(b);
 });
-const bindCheck = (id: string, set: (v: boolean) => void) => {
+const bindCheck = (id: string, initial: boolean, set: (v: boolean) => void) => {
   const el = document.getElementById(id) as HTMLInputElement;
+  el.checked = initial;
   el.onchange = () => {
     set(el.checked);
+    saveLayers();
     dirty = true;
   };
 };
-bindCheck('t-agents', (v) => (rs.toggles.agents = v));
-bindCheck('t-roads', (v) => (rs.toggles.roads = v));
-bindCheck('t-intercity', (v) => (rs.toggles.interCity = v));
-bindCheck('t-markers', (v) => (rs.toggles.markers = v));
-bindCheck('t-flows', (v) => (rs.toggles.flows = v));
-bindCheck('t-labels', (v) => setLabels(map, v));
+const tg = rs.toggles;
+bindCheck('t-agents', tg.agents, (v) => (tg.agents = v));
+bindCheck('t-outlines', tg.outlines, (v) => (tg.outlines = v));
+bindCheck('t-roads', tg.roads, (v) => (tg.roads = v));
+bindCheck('t-intercity', tg.interCity, (v) => (tg.interCity = v));
+bindCheck('t-markers', tg.markers, (v) => (tg.markers = v));
+bindCheck('t-flows', tg.flows, (v) => (tg.flows = v));
+bindCheck('t-labels', layerPrefs.labels, (v) => setLabels(map, (layerPrefs.labels = v)));
 const colorBy = document.getElementById('color-by') as HTMLSelectElement;
 function drawLegend() {
   const byState = rs.toggles.colorBy === 'state';
@@ -171,8 +210,10 @@ function drawLegend() {
     .map((n, i) => `<span><i style="background:rgb(${cols[i][0]},${cols[i][1]},${cols[i][2]})"></i>${n}</span>`)
     .join('');
 }
+colorBy.value = rs.toggles.colorBy;
 colorBy.onchange = () => {
   rs.toggles.colorBy = colorBy.value as 'stage' | 'state';
+  saveLayers();
   if (rs.snapshot) rs.setSnapshot(rs.snapshot);
   drawLegend();
   dirty = true;
@@ -224,7 +265,7 @@ let pickName = '';
 /** Clear the world and ask where the next one begins. */
 function startPicker() {
   picking = true;
-  holding = false;
+  starting = false;
   loadScreen.clear();
   live = false;
   gen++;
@@ -232,6 +273,7 @@ function startPicker() {
   idbDelete(SAVE_STORE, 'world');
   idbDelete(SAVE_STORE, 'world-meta');
   send({ type: 'clear' });
+  loader.postMessage({ type: 'prefetch', regions: [] });
   rs.clearAll();
   rs.pick = null;
   select(null);
@@ -360,10 +402,10 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
     }
     case 'clock':
       controls.update(m as ClockMsg);
-      holding = (m as ClockMsg).holding;
+      starting = (m as ClockMsg).starting;
       break;
     case 'stats':
-      hud.update(m as StatsMsg, loadingText());
+      hud.update(m as StatsMsg);
       break;
     case 'regions':
       rs.regionMsg = m as RegionsMsg;
@@ -375,6 +417,9 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       loading.set(`region:${m.id}`, 'queued');
       refreshLoading();
       loader.postMessage({ type: 'load', kind: 'region', id: m.id, bbox: m.bbox });
+      break;
+    case 'prefetch':
+      loader.postMessage(m);
       break;
     case 'needTile':
       loading.set(`tile:${m.id}`, 'queued');
@@ -405,6 +450,9 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
     case 'regionInfo':
     case 'buildingInfo':
       if (selection && selection.id === m.id && selection.kind === (m.type === 'regionInfo' ? 'region' : 'building')) inspector.show(m as never);
+      break;
+    case 'skipSummary':
+      summary.show(m as SkipSummaryMsg);
       break;
     case 'toast':
       toast(m.text, m.kind);
@@ -546,6 +594,7 @@ const loadWatchdog = setTimeout(() => {
 }, 20000);
 
 map.once('load', async () => {
+  setLabels(map, layerPrefs.labels);
   clearTimeout(loadWatchdog);
   sessionStorage.removeItem('ws.reloaded');
   const saved = await idbGet<string | Record<string, unknown>>(SAVE_STORE, 'world');

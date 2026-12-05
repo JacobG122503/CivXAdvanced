@@ -5,13 +5,15 @@
  */
 import { CONFIG } from '../config';
 import { fastDist } from '../shared/geo';
-import { firstName } from './names';
+import { firstName, pickPool, poolOf, surnameFor } from './names';
 import { annualMortality, stageFor, type Person } from './person';
 import { tryMigrate } from './migration';
 import type { Sim } from './sim';
 
 const L = CONFIG.life;
 const monthly = (yearly: number) => 1 - Math.pow(1 - yearly, 1 / 12);
+/** Monthly chance of dying, by whole year of age. */
+const MONTHLY_DEATH = Array.from({ length: 151 }, (_, a) => monthly(annualMortality(a)));
 
 export function livingWithParents(sim: Sim, p: Person): boolean {
   if (p.householdId == null) return false;
@@ -53,7 +55,7 @@ export function monthlyCheck(sim: Sim, p: Person) {
   const today = sim.clock.day;
   const age = p.ageYears(today);
 
-  if (rng.next() < monthly(annualMortality(age))) {
+  if (rng.next() < MONTHLY_DEATH[Math.min(150, age)]) {
     die(sim, p);
     return;
   }
@@ -80,7 +82,7 @@ export function monthlyCheck(sim: Sim, p: Person) {
   if (p.sex === 'F' && p.partnerId != null && age >= 18 && age <= 44) {
     const partner = sim.persons.get(p.partnerId);
     if (partner && partner.householdId === p.householdId && p.homeId != null) {
-      const kids = p.childIds.filter((id) => sim.persons.has(id) || sim.graveyard.has(id)).length;
+      const kids = p.childIds.length;
       const fall = age > 38 ? 0.5 : 1;
       if (kids < L.maxChildren && rng.chance(monthly(L.fertility * fall * (1 - kids * 0.12)))) birth(sim, p, partner);
     }
@@ -142,6 +144,7 @@ function tryPair(sim: Sim, p: Person, age: number) {
 function pair(sim: Sim, a: Person, b: Person) {
   a.partnerId = b.id;
   b.partnerId = a.id;
+  if (sim.tally) sim.tally.couples++;
   const aOwn = a.homeId != null && !livingWithParents(sim, a);
   const bOwn = b.homeId != null && !livingWithParents(sim, b);
   if (aOwn || bOwn) {
@@ -168,11 +171,15 @@ function birth(sim: Sim, mother: Person, father: Person) {
   const sex = rng.chance(0.51) ? 'M' : 'F';
   const hh = sim.households.get(mother.householdId!)!;
   const home = mother.homeId != null ? sim.buildings.get(mother.homeId) : undefined;
+  const last = surnameFor(rng.chance(0.7) ? father.last : mother.last, sex);
+  const region = sim.regions.get(mother.regionId);
+  // Named in the family's tradition; failing that, the local one.
+  const pool = poolOf(last) ?? poolOf(mother.last) ?? pickPool(rng, sim.nameMix(region ?? sim.regions.at(mother.x, mother.y)));
   const baby = sim.createPerson({
     sex,
     birthDay: sim.clock.day,
-    first: firstName(rng, sex),
-    last: rng.chance(0.7) ? father.last : mother.last,
+    first: firstName(rng, sex, pool),
+    last,
     household: hh,
     at: home ? home.id : null,
     pos: home ? home.pos : [mother.x, mother.y],
@@ -184,12 +191,26 @@ function birth(sim: Sim, mother: Person, father: Person) {
   const r = sim.regions.get(mother.regionId);
   if (r) r.stats.births++;
   sim.yearBirths++;
+  const t = sim.tally;
+  if (t) {
+    t.births++;
+    const names = sex === 'M' ? t.boys : t.girls;
+    names.set(baby.first, (names.get(baby.first) ?? 0) + 1);
+  }
 }
 
 export function die(sim: Sim, p: Person) {
   const r = sim.regions.get(p.regionId);
   if (r) r.stats.deaths++;
   sim.yearDeaths++;
+  const t = sim.tally;
+  if (t) {
+    const age = p.ageYears(sim.clock.day);
+    t.deaths++;
+    t.deathAgeSum += age;
+    t.deathAgeN++;
+    if (!t.oldestDeath || age > t.oldestDeath.age) t.oldestDeath = { name: p.name, age };
+  }
   if (p.partnerId != null) {
     const q = sim.persons.get(p.partnerId);
     if (q && q.partnerId === p.id) q.partnerId = null;

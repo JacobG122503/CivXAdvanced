@@ -55,6 +55,8 @@ export class RegionManager {
     this.tilesRequested.clear();
     this.placesApplied.clear();
     this.tileOutstanding = null;
+    this.lastPrefetch = '';
+    this.activeList = null;
     this.version++;
   }
 
@@ -71,10 +73,17 @@ export class RegionManager {
     return this.getOrCreate(this.grid.idOf(lng, lat));
   }
 
+  private activeList: Region[] | null = null;
+  /** The ACTIVE regions (cached; call activeChanged() after changing a region's state). */
   active(): Region[] {
-    const out: Region[] = [];
-    for (const r of this.map.values()) if (r.state === 'ACTIVE') out.push(r);
-    return out;
+    if (!this.activeList) {
+      this.activeList = [];
+      for (const r of this.map.values()) if (r.state === 'ACTIVE') this.activeList.push(r);
+    }
+    return this.activeList;
+  }
+  activeChanged() {
+    this.activeList = null;
   }
 
   /** Index a region as a possible migration destination once it has capacity. */
@@ -216,6 +225,59 @@ export class RegionManager {
       }
     }
     this.frontier();
+    if (nowMs >= this.nextPrefetch) {
+      this.nextPrefetch = nowMs + 4000;
+      this.prefetch(want);
+    }
+  }
+
+  private nextPrefetch = 0;
+  private lastPrefetch = '';
+  /**
+   * Regions to download ahead of need, nearest first: the ring around everything active, the
+   * cells under a mid-zoom view, and towns within reach. They go to the cache, so a later
+   * activation (zooming out, panning, following someone) loads from disk.
+   */
+  prefetch(want: Set<number>) {
+    const g = this.grid;
+    const ids = new Set<number>();
+    const add = (id: number) => {
+      if (want.has(id)) return;
+      const r = this.map.get(id);
+      if (r && (r.detail || r.loading)) return;
+      ids.add(id);
+    };
+    const anchors: [number, number][] = [];
+    for (const id of want) {
+      const [ix, iy] = g.cellOf(id);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) add(g.idAt(ix + dx, iy + dy));
+      anchors.push(g.center(id));
+    }
+    const v = this.view;
+    if (v) {
+      anchors.push(v.center);
+      if (v.zoom >= CONFIG.activateZoom - 2.5) for (const id of g.cellsIn(v.bbox, 80)) add(id);
+    }
+    const P = CONFIG.prefetch;
+    for (const r of this.map.values()) {
+      if (r.placePop < P.minTownPop) continue;
+      for (const [x, y] of anchors)
+        if (fastDist(x, y, r.placeLng, r.placeLat) <= P.townKm * 1000) {
+          add(r.id);
+          break;
+        }
+    }
+    const c = v?.center ?? anchors[0];
+    if (!c) return;
+    const list = [...ids]
+      .map((id) => ({ id, d: fastDist(c[0], c[1], ...g.center(id)) }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, P.max)
+      .map(({ id }) => id);
+    const key = list.join(',');
+    if (key === this.lastPrefetch) return;
+    this.lastPrefetch = key;
+    this.sim.post({ type: 'prefetch', regions: list.map((id) => ({ id, bbox: g.bbox(id) })) });
   }
 
   private failed = new Map<number, number>();

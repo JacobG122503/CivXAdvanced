@@ -1,11 +1,16 @@
 /**
- * The loader worker: fetches OSM per region / super-tile (IndexedDB cache first, then Overpass),
- * parses it into typed arrays and hands them back.
- * One download at a time; region requests jump ahead of inter-city tiles.
+ * The loader worker: fetches OSM per region / super-tile (IndexedDB cache first, then Overpass) and
+ * Overture buildings/addresses per region, parses them into typed arrays and hands them back.
+ *
+ * Two lanes:
+ *  - the main lane serves what the sim needs now, one job at a time, regions before tiles;
+ *  - the prefetch lane quietly downloads regions the camera is likely to reach next (neighbours,
+ *    nearby towns) into the cache, so opening them later takes a second, not a download.
+ * A main job for a region the prefetch lane is already fetching waits for that download.
  */
 import { CONFIG } from '../config';
 import type { BBox } from '../shared/types';
-import { footprintKey, idbClear, idbGet, idbPut, OSM_STORE, regionKey, tileKey } from './cache';
+import { footprintKey, idbClear, idbGet, idbHas, idbPut, OSM_STORE, regionKey, tileKey } from './cache';
 import { overtureRegion, type AddressPoint, type ExtraBuilding } from './overture';
 import { regionQuery, runOverpass, tileQuery } from './overpass';
 import { buffersOf, parseRegion, parseTile, type OsmElement } from './parse';
@@ -20,6 +25,12 @@ interface Job {
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 const queue: Job[] = [];
 let busy = false;
+let prefetchQueue: Job[] = [];
+let prefetching = false;
+/** Prefetch downloads in progress, by region id. */
+const inflight = new Map<number, Promise<unknown>>();
+/** The user's building-type corrections, applied to every parse. */
+let edits = new Map<number, number>();
 
 ctx.onmessage = (e: MessageEvent) => {
   const m = e.data;
@@ -35,6 +46,12 @@ ctx.onmessage = (e: MessageEvent) => {
   } else if (m.type === 'cancel') {
     const i = queue.findIndex((j) => j.kind === m.kind && j.id === m.id);
     if (i >= 0) queue.splice(i, 1);
+  } else if (m.type === 'prefetch') {
+    // The newest list replaces the old one (nearest first).
+    prefetchQueue = (m.regions as { id: number; bbox: BBox }[]).map((r) => ({ kind: 'region' as const, id: r.id, bbox: r.bbox }));
+    pumpPrefetch();
+  } else if (m.type === 'edits') {
+    edits = new Map(Object.entries(m.edits as Record<string, number>).map(([k, v]) => [Number(k), v]));
   } else if (m.type === 'clearCache') {
     idbClear(OSM_STORE).then(() => ctx.postMessage({ type: 'cacheCleared' }));
   }
@@ -54,14 +71,20 @@ async function pump() {
   if (!job) return;
   busy = true;
   try {
-    const elements = await fetchElements(job);
     if (job.kind === 'region') {
-      const extra = await fetchFootprints(job);
+      // Overture runs alongside the Overpass download; its progress shows once the streets are in.
+      let streetsDone = false;
+      const extraP = fetchFootprints(job, () => streetsDone);
+      extraP.catch(() => {});
+      const elements = await fetchElements(job);
+      streetsDone = true;
+      const extra = await extraP;
       stage = 'parse';
       status(job, 'building the map');
-      const parsed = parseRegion(elements, job.id, job.bbox, extra.buildings, extra.addresses);
+      const parsed = parseRegion(elements, job.id, job.bbox, extra.buildings, extra.addresses, edits);
       ctx.postMessage({ type: 'loaded', kind: job.kind, id: job.id, sim: parsed.sim, render: parsed.render }, buffersOf(parsed));
     } else {
+      const elements = await fetchElements(job);
       stage = 'parse';
       status(job, 'building the map');
       const parsed = parseTile(elements, job.id, job.bbox);
@@ -76,8 +99,53 @@ async function pump() {
   }
 }
 
+async function pumpPrefetch() {
+  if (prefetching) return;
+  let job: Job | undefined;
+  // Skip what's cached already or being loaded for real.
+  while ((job = prefetchQueue.shift())) {
+    if (queue.some((j) => j.kind === 'region' && j.id === job!.id)) continue;
+    if ((await idbHas(OSM_STORE, regionKey(job.id))) && (await hasFootprints(job.id))) continue;
+    break;
+  }
+  if (!job) return;
+  prefetching = true;
+  const j = job;
+  const work = (async () => {
+    if (!(await idbHas(OSM_STORE, regionKey(j.id)))) {
+      // Start on a different server than the main lane, and give up sooner.
+      const eps = [...CONFIG.overpassEndpoints.slice(1), CONFIG.overpassEndpoints[0]];
+      const text = await runOverpass(regionQuery(j.bbox), eps, () => {}, 4);
+      await idbPut(OSM_STORE, regionKey(j.id), text);
+    }
+    if (!(await hasFootprints(j.id))) await idbPut(OSM_STORE, footprintKey(j.id), await overtureRegion(j.bbox, () => {}));
+  })();
+  inflight.set(j.id, work);
+  try {
+    await work;
+    ctx.postMessage({ type: 'prefetched', id: j.id });
+  } catch {
+    /* it'll be fetched for real if it's ever needed */
+  } finally {
+    inflight.delete(j.id);
+    prefetching = false;
+    setTimeout(pumpPrefetch, 300);
+  }
+}
+
+async function hasFootprints(id: number) {
+  const f = await idbGet<{ addresses?: unknown }>(OSM_STORE, footprintKey(id));
+  return !!f?.addresses;
+}
+
 async function fetchElements(job: Job): Promise<OsmElement[]> {
   const key = job.kind === 'region' ? regionKey(job.id) : tileKey(job.id);
+  const pending = job.kind === 'region' ? inflight.get(job.id) : undefined;
+  if (pending) {
+    stage = 'osm';
+    status(job, 'downloading');
+    await pending.catch(() => {});
+  }
   const cached = await idbGet<string>(OSM_STORE, key);
   if (cached) {
     stage = 'cache';
@@ -92,13 +160,17 @@ async function fetchElements(job: Job): Promise<OsmElement[]> {
 }
 
 /** Footprints of every building OSM lacks, and official address points (Overture), cached per region. */
-async function fetchFootprints(job: Job): Promise<{ buildings: ExtraBuilding[]; addresses: AddressPoint[] }> {
+async function fetchFootprints(job: Job, show: () => boolean): Promise<{ buildings: ExtraBuilding[]; addresses: AddressPoint[] }> {
   const key = footprintKey(job.id);
+  const pending = inflight.get(job.id);
+  if (pending) await pending.catch(() => {});
   const cached = await idbGet<{ buildings: ExtraBuilding[]; addresses?: AddressPoint[] }>(OSM_STORE, key);
   if (cached?.addresses) return { buildings: cached.buildings, addresses: cached.addresses };
-  stage = 'buildings';
-  status(job, 'buildings', 0, 1);
-  const r = await overtureRegion(job.bbox, (done, total) => status(job, `buildings ${done}/${total}`, done, total));
+  const r = await overtureRegion(job.bbox, (done, total) => {
+    if (!show()) return;
+    stage = 'buildings';
+    status(job, `buildings ${done}/${total}`, done, total);
+  });
   await idbPut(OSM_STORE, key, r);
   return r;
 }

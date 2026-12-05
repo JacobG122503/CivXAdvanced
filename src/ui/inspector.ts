@@ -20,6 +20,8 @@ export interface InspectorActions {
   pin(id: number, pinned: boolean): void;
   flyTo(pos: [number, number], zoom?: number): void;
   close(): void;
+  /** Correct a building's type; 255 removes it. Remembered for later loads. */
+  setKind(id: number, kind: number): void;
 }
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -60,6 +62,10 @@ export function initInspector(a: InspectorActions) {
       t.classList.toggle('on', followed === id);
     } else if (t.dataset.action === 'pin') a.pin(+t.dataset.id!, t.dataset.pinned !== '1');
     else if (t.dataset.action === 'fly') a.flyTo(JSON.parse(t.dataset.pos!), t.dataset.zoom ? +t.dataset.zoom : undefined);
+  });
+  el.addEventListener('change', (e) => {
+    const t = e.target as HTMLSelectElement;
+    if (t.dataset.kind) a.setKind(+t.dataset.kind, +t.value);
   });
 
   const chip = (r: PersonRef) =>
@@ -133,6 +139,7 @@ export function initInspector(a: InspectorActions) {
         ${b.homeCap ? `<dt>Households</dt><dd>${cap(b.households, b.homeCap)}${b.reserved ? ` <span class="dead">${b.reserved} on the way</span>` : ''}</dd>` : ''}
         ${b.jobCap ? `<dt>Workers</dt><dd>${cap(b.workers, b.jobCap)}</dd>` : ''}
         ${b.schoolCap ? `<dt>Pupils</dt><dd>${cap(b.students, b.schoolCap)}</dd>` : ''}
+        <dt>Type</dt><dd><select data-kind="${b.id}">${KIND_NAMES.map((n, k) => `<option value="${k}"${k === b.kind ? ' selected' : ''}>${n}</option>`).join('')}<option value="255">Remove</option></select></dd>
         <dt>Region</dt><dd>${esc(b.region)}</dd>
         <dt>Source</dt><dd>${b.id > 0 ? `<a class="link" href="https://www.openstreetmap.org/way/${b.id}" target="_blank" rel="noreferrer">OSM way ${b.id}</a>` : b.id < -(2 ** 52 + 2 ** 21) ? 'Address register' : 'Overture footprint'}</dd>
       </dl>

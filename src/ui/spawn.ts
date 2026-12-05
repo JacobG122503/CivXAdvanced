@@ -27,7 +27,7 @@ export function initSpawn() {
       return {
         sex: sex === 'M' || sex === 'F' ? sex : undefined,
         age: age === '' ? undefined : Math.max(0, Math.min(100, Math.round(Number(age)))),
-        count: Math.max(1, Math.min(1000, Math.round(Number(num('spawn-count')) || 1))),
+        count: Math.max(1, Math.round(Number(num('spawn-count')) || 1)),
       };
     },
   };

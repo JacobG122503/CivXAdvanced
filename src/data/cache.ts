@@ -68,6 +68,20 @@ export async function idbDelete(store: string, key: string): Promise<void> {
   }
 }
 
+/** Whether a key exists, without reading its value. */
+export async function idbHas(store: string, key: string): Promise<boolean> {
+  try {
+    const db = await open();
+    return await new Promise<boolean>((resolve, reject) => {
+      const r = db.transaction(store, 'readonly').objectStore(store).count(key);
+      r.onsuccess = () => resolve(r.result > 0);
+      r.onerror = () => reject(r.error);
+    });
+  } catch {
+    return false;
+  }
+}
+
 export async function idbKeys(store: string): Promise<string[]> {
   try {
     const db = await open();

@@ -31,10 +31,20 @@ shows in the top bar.
 
 ## Using it
 
-- **Time**: a new world starts at the real local date and time, and the clock stays still until the
-  start region has loaded. Speed buttons run 1× (real time) to 100×; space pauses, `+`/`-` step the
-  speed. **Skip** jumps N years ahead: life (ageing, births, deaths, migration) runs on day steps with
-  everyone at home, then the daily routine resumes. `Esc` or ■ stops a skip early.
+- **Time**: a new world starts at the real local date and time (shown in 12-hour time), and the clock
+  stays still until the start region has loaded. The speed field takes any multiplier (1 = real time):
+  click it, type, Enter. `↑`/`↓` in the field, or `+`/`-` on the map, double or halve it; space pauses.
+  **Skip** jumps any number of years ahead as fast as the machine allows: life (ageing, births, deaths,
+  pairing, migration) runs on day steps with everyone at home. When it ends, a report shows population
+  then and now, births, deaths, couples, moves between towns, towns' growth, age groups, popular baby
+  names, common family names and notable people. `Esc` or ■ stops a skip early (the report covers the
+  years run).
+- **Names** are local: each person's names come from the country they appear in (from bundled Natural
+  Earth boundaries), with regional mixes where they differ (Quebec, Flanders/Wallonia, the Swiss
+  language areas, US regions). A family keeps its naming tradition, so children are named in it, and
+  languages with gendered family names use them (Kowalski / Kowalska, Jónsson / Jónsdóttir).
+- **Population panel** (bottom right): everyone in the world, this year's births and deaths,
+  households, employment, average age, people moving town, the age mix and population over time.
 - **Inspect** is the default: click a person, building or region marker. Clicking empty map shows that
   region. A person's panel shows their activity, home, job, school and a clickable family tree
   (grandparents, parents, partner, siblings, children). **Follow** locks the camera on them. A region's
@@ -42,7 +52,24 @@ shows in the top bar.
 - **Spawn** (`S`, `Esc` to leave): opens count / sex / age options and switches to a target cursor.
   Each click puts that many people exactly where you clicked. Each gets the nearest free home, a job
   or school, and starts their routine from there. A region where you place people is pinned (it
-  stays ACTIVE wherever the camera goes); unpin it in the region panel.
+  stays ACTIVE wherever the camera goes); unpin it in the region panel. There is no limit on the count:
+  whoever finds no free home within reach sets off at once, over the next hour, for nearby towns with
+  room, by road (one route per destination town), and settles there. If everything nearby is full, the
+  search widens to every known town at any distance; the set of known towns keeps growing outward as
+  people spread.
+- **Towns out of view** keep their population as counts by age and sex, with births, deaths, ageing
+  and moves still running. Zooming in turns them back into individuals with homes, jobs and schools,
+  each placed where the routine has them at that moment (at work at 11 am on a weekday, asleep at
+  night). Names and family ties are created at that point. Anyone homeless later on (after a
+  move-out, a breakup or a building change) does the same within the hour. Homeless people still go
+  to work or school.
+- **Fixing the map**: a building's panel has a **Type** menu (Home, Workplace, School, Leisure, Park,
+  Other, Remove). The change applies at once (anyone who no longer fits moves out) and is remembered
+  for every later load of that place.
+- **Layers** (people, building outlines, streets, inter-city roads, region populations, migration
+  flows, place labels, colour-by) are remembered between launches. **Migration flows** draws an arc
+  for each move between towns: orange end = where people left, green end = where they went, wider =
+  more people.
 - **World overview** zooms out to every populated region, with migration arcs (orange = origin,
   green = destination).
 - The side panels slide off the edge with their ‹ › handle and come back the same way.
@@ -66,6 +93,9 @@ is found in Overture's STAC catalog at run time, and everything is cached per re
 
 **Loading.** While streets, places or buildings for the regions in view are loading, a progress bar
 with a time estimate covers the map and the clock stands still. The estimate learns from earlier loads.
+In the background, the loader also downloads the regions around everything active, the cells under a
+mid-zoom view and every town within 25 km into the cache, so zooming out or panning to a nearby town
+loads from disk without the loading screen.
 
 Headless check (no browser):
 

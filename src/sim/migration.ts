@@ -34,6 +34,24 @@ export function pullWeights(sim: Sim, from: Region): { r: Region; w: number }[] 
   return out;
 }
 
+/**
+ * Beyond the usual migration radius: every known town with room, at any distance, nearest first.
+ * Weighted low, so they only matter once everything closer is full.
+ */
+function farWeights(sim: Sim, from: Region): { r: Region; w: number }[] {
+  const near = new Set(sim.regions.candidatesFor(from).map((c) => c.id));
+  const out: { r: Region; w: number; km: number }[] = [];
+  for (const r of sim.regions.all()) {
+    if (r === from || near.has(r.id) || r.loading || r.homeCap <= 0) continue;
+    const vac = homeVacancy(r);
+    if (vac <= 0) continue;
+    const km = fastDist(from.placeLng, from.placeLat, r.placeLng, r.placeLat) / 1000;
+    out.push({ r, km, w: Math.pow(vac, 0.85) * 1e-6 * Math.exp(-km / 500) });
+  }
+  out.sort((a, b) => a.km - b.km);
+  return out.slice(0, 200);
+}
+
 export function pickTarget(sim: Sim, from: Region, rng: Rng): Region | null {
   const ws = pullWeights(sim, from);
   if (!ws.length) return null;
@@ -53,6 +71,10 @@ export function recordFlow(sim: Sim, from: number, to: number, n: number) {
   let f = sim.flows.get(key);
   if (!f) sim.flows.set(key, (f = { from, to, count: 0, last: 0 }));
   f.count += n;
+  if (sim.tally) {
+    sim.tally.moved += n;
+    sim.tally.flows.set(key, (sim.tally.flows.get(key) ?? 0) + n);
+  }
   const a = sim.regions.get(from), b = sim.regions.get(to);
   if (a) a.stats.outMig += n;
   if (b) b.stats.inMig += n;
@@ -69,7 +91,34 @@ export function tryMigrate(sim: Sim, p: Person, pressured: boolean) {
   beginMigration(sim, movingUnit(sim, p), target);
 }
 
-export function beginMigration(sim: Sim, unit: Person[], target: Region) {
+/**
+ * People who found no home where they appeared move to towns with room, each drawn by pull, on one
+ * shared route per destination, leaving over the next hour. Returns the units nobody could take.
+ */
+export function relocate(sim: Sim, units: Person[][], from: Region, origin: [number, number]): Person[][] {
+  const ws = [...pullWeights(sim, from), ...farWeights(sim, from)].map((x) => ({ ...x, left: Math.floor(homeVacancy(x.r)) }));
+  const paths = new Map<number, Path>();
+  let i = 0;
+  for (; i < units.length; i++) {
+    let total = 0;
+    for (const x of ws) if (x.left > 0) total += x.w;
+    if (total <= 0) break;
+    let u = sim.rng.next() * total;
+    let pick = ws[0];
+    for (const x of ws) {
+      if (x.left <= 0) continue;
+      pick = x;
+      if ((u -= x.w) <= 0) break;
+    }
+    pick.left--;
+    let path = paths.get(pick.r.id);
+    if (!path && !sim.isFast()) paths.set(pick.r.id, (path = planTrip(sim, origin, [pick.r.placeLng, pick.r.placeLat], pick.r)));
+    beginMigration(sim, units[i], pick.r, path, sim.rng.range(0, 3600));
+  }
+  return units.slice(i);
+}
+
+export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?: Path, delay = 0) {
   if (!unit.length) return;
   const lead = unit[0];
   const fromRegion = lead.regionId;
@@ -89,6 +138,7 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region) {
     const home = sim.findHome(c, 4000, target.id) ?? sim.findHome(c, 30000, target.id);
     if (home) {
       home.reserved++;
+      sim.touchFree(home);
       hh.reservedHome = home.id;
       dest = home.pos;
     }
@@ -98,12 +148,12 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region) {
     return;
   }
   const from: [number, number] = [lead.x, lead.y];
-  const path = planTrip(sim, from, dest, target);
+  const path = shared ?? planTrip(sim, from, dest, target);
   for (const m of unit) {
     m.state = 'MIGRATING';
     m.at = null;
     m.path = path;
-    m.departT = sim.now;
+    m.departT = sim.now + delay;
     m.pathIdx = 0;
     m.pathTarget = hh.reservedHome;
     m.routePending = false;
@@ -155,6 +205,7 @@ export function arriveHousehold(sim: Sim, hh: Household) {
     if (homeId != null) {
       const b = sim.buildings.get(homeId);
       if (b) b.reserved = Math.max(0, b.reserved - 1);
+      sim.touchFree(b);
       if (!b || b.homeCap - b.households.size <= 0) homeId = null;
     }
     hh.reservedHome = null;
