@@ -3,6 +3,22 @@
 
 
 TODO
-- Add car animation for when people in cars 
-- Same for planes (can rip some logic from FlightX if needed)
-- Needs to be whole economy system, town cant survie without food or workers, people need to eat food, people need money to work, have household income etc etc etc. Can see peoples income if they go broke theyre homeless. Must need to add college system most likely as well as people need to go to college to get better jobs and everything. Needs to be deep so I can see bunhc of stats for these lil people too.
+- (done) Add car animation for when people in cars 
+- (done) Same for planes (can rip some logic from FlightX if needed)
+- (done) Needs to be whole economy system, town cant survie without food or workers, people need to eat food, people need money to work, have household income etc etc etc. Can see peoples income if they go broke theyre homeless. Must need to add college system most likely as well as people need to go to college to get better jobs and everything. Needs to be deep so I can see bunhc of stats for these lil people too.
+- (done) Create the fun actually from scratch mode.
+
+
+SUGGESTIONS
+- (done) Businesses as real things: someone owns each shop/office, hires and fires, makes or loses money, can go bust or get handed down to the kids
+- (done) Housing market that moves: prices rise in towns that fill up and fall in ones that empty, new homes get built when a town runs out, landlords who own several homes
+- (done) Booms and recessions: years where layoffs spike and pay stalls, inflation, savings invested in a stock market that can crash
+- (done) Town governments: tax rates and budgets that pay for schools, hospitals and roads, mayors elected from the people living there
+- (done) Personalities and traits (ambitious, lazy, kind, reckless) that shape careers, who they marry, whether they move, how they spend
+- (done) Friends and coworkers: a social network, people meeting partners through friends and work instead of at random
+- (done) Health system: illnesses, hospital stays, disabilities, life expectancy that follows income and health care
+- (done) Crime tied to poverty and unemployment, police and prison, a criminal record that makes it harder to get hired
+- (done) Charts over time for a town or the world: median income, wealth, unemployment, home prices by year (same as the population chart)
+- (done) Family wealth and dynasties: richest families leaderboard, family businesses, inheritance fights, rags-to-riches records in the Records tab
+- (done) Countries with their own rules: immigration limits between countries, different retirement ages, pensions, minimum wage, free college
+- (done) Ships and trains for long moves, airports as real places on the map, planes landing at the nearest airport instead of the town centre
