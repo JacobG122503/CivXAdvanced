@@ -3,7 +3,8 @@
  * Overture buildings/addresses per region, parses them into typed arrays and hands them back.
  *
  * Two lanes:
- *  - the main lane serves what the sim needs now, one job at a time, regions before tiles;
+ *  - the main lane serves what the sim needs now, two jobs at a time (a town and the wider road
+ *    network download side by side), regions before tiles;
  *  - the prefetch lane quietly downloads regions the camera is likely to reach next (neighbours,
  *    nearby towns) into the cache, so opening them later takes a second, not a download.
  * A main job for a region the prefetch lane is already fetching waits for that download.
@@ -24,7 +25,9 @@ interface Job {
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 const queue: Job[] = [];
-let busy = false;
+/** Main-lane jobs running now, and how many may run at once. */
+let running = 0;
+const LANES = 2;
 let prefetchQueue: Job[] = [];
 let prefetching = false;
 /** Prefetch downloads in progress, by region id. */
@@ -65,11 +68,12 @@ function status(job: Job, text: string, done?: number, total?: number) {
   ctx.postMessage({ type: 'status', kind: job.kind, id: job.id, text, stage, done, total, queued: queue.length });
 }
 
-async function pump() {
-  if (busy) return;
-  const job = queue.shift();
-  if (!job) return;
-  busy = true;
+function pump() {
+  while (running < LANES && queue.length) void run(queue.shift()!);
+}
+
+async function run(job: Job) {
+  running++;
   try {
     if (job.kind === 'region') {
       // Overture runs alongside the Overpass download; its progress shows once the streets are in.
@@ -93,7 +97,7 @@ async function pump() {
   } catch (err) {
     ctx.postMessage({ type: 'failed', kind: job.kind, id: job.id, reason: (err as Error).message });
   } finally {
-    busy = false;
+    running--;
     ctx.postMessage({ type: 'status', kind: job.kind, id: job.id, text: 'done', queued: queue.length });
     pump();
   }
@@ -115,7 +119,7 @@ async function pumpPrefetch() {
     if (!(await idbHas(OSM_STORE, regionKey(j.id)))) {
       // Start on a different server than the main lane, and give up sooner.
       const eps = [...CONFIG.overpassEndpoints.slice(1), CONFIG.overpassEndpoints[0]];
-      const text = await runOverpass(regionQuery(j.bbox), eps, () => {}, 4);
+      const text = await runOverpass(regionQuery(j.bbox), eps, () => {}, 2, 8000);
       await idbPut(OSM_STORE, regionKey(j.id), text);
     }
     if (!(await hasFootprints(j.id))) await idbPut(OSM_STORE, footprintKey(j.id), await overtureRegion(j.bbox, () => {}));

@@ -23,11 +23,12 @@ export const CONFIG = {
   /** An ACTIVE region nobody needs any more is demoted after this many real seconds. */
   demoteGraceSec: 6,
 
+  /** Public Overpass servers, asked in this order (a slow one gets company after a few seconds). */
   overpassEndpoints: [
+    'https://overpass.private.coffee/api/interpreter',
     'https://overpass-api.de/api/interpreter',
     'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
     'https://overpass.kumi.systems/api/interpreter',
-    'https://overpass.private.coffee/api/interpreter',
   ],
 
   seed: 20260101,

@@ -19,10 +19,6 @@ export interface ClockMsg {
   /** Sim seconds per real second. */
   speed: number;
   paused: boolean;
-  /** Waiting for the start regions to load. */
-  holding: boolean;
-  /** A new or resumed world waiting for its first regions. */
-  starting: boolean;
   /** A year skip in progress. */
   skip: { done: number; years: number } | null;
   lagging: boolean;

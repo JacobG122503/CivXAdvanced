@@ -27,15 +27,14 @@ A fresh launch shows the globe and asks for a start location (search or click th
 that the world saves itself continuously (every 15 s and on quit) and the next launch resumes it.
 **New world** clears it and asks again.
 
-The first time a region is viewed, its OpenStreetMap data downloads from the public Overpass API.
-That takes 20–60 s for a town-sized cell and is cached in IndexedDB, so it reopens instantly
-after that. If the public servers are busy, the loader backs off and rotates endpoints. The status
-shows in the top bar.
+The first time a region is viewed, its OpenStreetMap data downloads from the public Overpass API,
+usually in a few seconds, and is cached in IndexedDB, so it reopens instantly after that. A slow
+server gets a second one racing it after a few seconds; the first good answer wins.
 
 ## Using it
 
 - **Time**: a new world starts at the real local date and time (shown in 12-hour time), and the clock
-  stays still until the start region has loaded. The speed field takes any multiplier (1 = real time):
+  runs at once while the map fills in. The speed field takes any multiplier (1 = real time):
   click it, type, Enter. `↑`/`↓` in the field, or `+`/`-` on the map, double or halve it; space pauses.
   **Skip** jumps any number of years ahead as fast as the machine allows: life (ageing, births, deaths,
   pairing, migration) runs on day steps with everyone at home, at about a microsecond and a half per
@@ -152,13 +151,14 @@ comes from tile archives read with range requests (a few hundred kB per town); t
 is found in Overture's STAC catalog at run time, and everything is cached per region in IndexedDB.
 `npx tsx scripts/footprints.ts <lon> <lat>` prints the coverage of any place, source by source.
 
-**Loading.** Only a brand-new world waits for its first town: a progress bar with a time estimate
-(it follows the bar as it fills) covers the map until the start region is in. After that, loading
-never stops the clock or covers the map: a region that is still loading simply fills in when it
-arrives, and people living there carry on meanwhile. A saved world resumes at once. In the
-background, the loader also downloads the regions around everything active, the cells under a
-mid-zoom view and every town within 25 km into the cache, so zooming out or panning to a nearby town
-loads from disk without the loading screen.
+**Loading.** Nothing waits for downloads: there is no loading screen, the clock runs from the
+first second, and a region that is still loading simply fills in when it arrives (a town is usually
+in within 2–5 s, the road network between towns in 10–20 s). People living there carry on
+meanwhile, and people spawned on a town that isn't in yet appear as soon as it is. A saved world
+resumes at once. Two downloads run side by side, and each Overpass request is raced across mirrors
+(a second one joins after a few seconds, or at once if the first fails). In the background, the
+loader also downloads the regions around everything active, the cells under a mid-zoom view and
+every town within 25 km into the cache, so zooming out or panning to a nearby town loads from disk.
 
 Headless check (no browser):
 
@@ -182,7 +182,7 @@ person's story and family tree, and the world's records.
 | Tunables (region size, LOD caps, speeds, life and migration rates) | `src/config.ts` |
 | Overpass queries, back-off, IndexedDB cache, OSM tag → role classification, parsing to typed arrays | `src/data/` |
 | Overture buildings + addresses (PMTiles range reads), merging with OSM, address → building | `src/data/overture.ts`, `src/data/parse.ts` |
-| Loader worker: cache → Overpass → Overture, one region at a time, regions before tiles | `src/data/loaderWorker.ts` |
+| Loader worker: cache → Overpass (raced across mirrors) → Overture, two at a time, regions before tiles | `src/data/loaderWorker.ts` |
 | Street graph (CSR typed arrays, one-way aware, per-mode costs, largest component), stitched across regions by OSM way/node id | `src/world/roadGraph.ts` |
 | Coarse inter-city graph (motorway/trunk/primary, compressed to junctions) | `src/world/interCity.ts` |
 | Regions (UNLOADED / AGGREGATE / ACTIVE), promotion/demotion, place-based and city-based capacity estimates, migration candidates, tile frontier | `src/world/region.ts`, `src/world/regionManager.ts` |

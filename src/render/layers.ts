@@ -235,21 +235,6 @@ export class RenderState {
     // Region states and migration flows.
     const rm = this.regionMsg;
     if (rm) {
-      const outlines = rm.active.map((a) => ({
-        path: [[a.bbox[0], a.bbox[1]], [a.bbox[2], a.bbox[1]], [a.bbox[2], a.bbox[3]], [a.bbox[0], a.bbox[3]], [a.bbox[0], a.bbox[1]]],
-        color: a.loading ? [255, 220, 60, 230] : a.pinned ? [60, 230, 255, 220] : [80, 240, 140, 200],
-      }));
-      out.push(
-        new PathLayer({
-          id: 'region-outlines',
-          data: outlines,
-          getPath: (d: { path: number[][] }) => d.path,
-          getColor: (d: { color: RGBA }) => d.color,
-          getWidth: 2,
-          widthUnits: 'pixels',
-          visible: lod.regionOutlines,
-        } as never),
-      );
       if (t.markers && lod.markers) {
         const idx = [...Array(rm.n).keys()].filter((i) => rm.pop[i] > 0 || rm.state[i] >= 2);
         out.push(
@@ -261,7 +246,7 @@ export class RenderState {
             radiusUnits: 'meters',
             radiusMinPixels: 3,
             radiusMaxPixels: 60,
-            getFillColor: (i: number) => (rm.state[i] === 2 ? [70, 235, 130, 150] : rm.state[i] === 3 ? [255, 220, 60, 150] : [255, 140, 30, 160]),
+            getFillColor: (i: number) => (rm.state[i] === 2 ? [70, 235, 130, 150] : [255, 140, 30, 160]),
             getLineColor: (i: number) => (rm.growth[i] < 0 ? [255, 80, 80, 255] : [255, 255, 255, 200]),
             stroked: true,
             lineWidthMinPixels: 1,

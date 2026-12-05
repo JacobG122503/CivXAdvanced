@@ -1,7 +1,6 @@
 /**
- * Per-region and per-super-tile Overpass queries, with polite fetching:
- * one request at a time (the caller serializes), exponential back-off on 429/50x,
- * and rotation across public endpoints.
+ * Per-region and per-super-tile Overpass queries, fetched from whichever public server answers
+ * first (see runOverpass).
  */
 import type { BBox } from '../shared/types';
 
@@ -48,31 +47,70 @@ out body qt;`;
 export type Status = (msg: string) => void;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let startAt = 0;
 
-export async function runOverpass(query: string, endpoints: string[], status: Status, maxAttempts = 9): Promise<string> {
+/** One request to one server: the JSON text, or an error. */
+async function fetchOne(ep: string, query: string, signal: AbortSignal): Promise<string> {
+  const res = await fetch(ep, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'data=' + encodeURIComponent(query),
+    signal,
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!text.trimStart().startsWith('{')) throw new Error('not JSON');
+  if (/"remark":\s*"runtime error/.test(text.slice(-2000))) throw new Error('Overpass runtime error');
+  return text;
+}
+
+/**
+ * Run a query on the public Overpass servers, hedged: it starts on the first server, and if that
+ * hasn't answered within `hedgeMs` (or fails), the next one is asked too, and so on. The first good
+ * answer wins and the rest are cancelled. A slow or overloaded server (which can take a minute just
+ * to say 502) no longer holds anything up. Only if every server fails is there a pause and a retry.
+ */
+export async function runOverpass(query: string, endpoints: string[], status: Status, rounds = 3, hedgeMs = 4000): Promise<string> {
   let lastErr = '';
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const ep = endpoints[attempt % endpoints.length];
-    const host = new URL(ep).host;
-    try {
-      status(attempt ? `retrying via ${host} (attempt ${attempt + 1})` : `downloading from ${host}`);
-      const res = await fetch(ep, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'data=' + encodeURIComponent(query),
-      });
-      const text = await res.text();
-      if (res.ok && text.trimStart().startsWith('{')) {
-        // Overpass reports query timeouts inside a 200 response.
-        if (/"remark":\s*"runtime error/.test(text.slice(-2000))) throw new Error('Overpass runtime error');
-        return text;
-      }
-      lastErr = `HTTP ${res.status}`;
-    } catch (e) {
-      lastErr = (e as Error).message;
-    }
-    const wait = Math.min(60000, 2000 * 2 ** Math.floor(attempt / endpoints.length)) + Math.random() * 1000;
-    status(`${host}: ${lastErr}; waiting ${Math.round(wait / 1000)} s`);
+  for (let round = 0; round < rounds; round++) {
+    const ctrls: AbortController[] = [];
+    // Downloads running side by side start on different servers (each server only takes a request
+    // or two at a time from one user), and each retry round starts somewhere new.
+    const first = startAt++;
+    const order = endpoints.map((_, i) => endpoints[(i + first + round) % endpoints.length]);
+    const text = await new Promise<string | null>((resolve) => {
+      let next = 0, running = 0, done = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (v: string | null) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(v);
+      };
+      const launch = () => {
+        clearTimeout(timer);
+        if (done || next >= order.length) return;
+        const ep = order[next++];
+        const host = new URL(ep).host;
+        status(`downloading from ${host}`);
+        const ac = new AbortController();
+        ctrls.push(ac);
+        running++;
+        fetchOne(ep, query, ac.signal).then(finish, (e: Error) => {
+          running--;
+          lastErr = `${host}: ${e.message}`;
+          if (done) return;
+          if (next < order.length) launch();
+          else if (!running) finish(null);
+        });
+        timer = setTimeout(launch, hedgeMs);
+      };
+      launch();
+    });
+    for (const c of ctrls) c.abort();
+    if (text) return text;
+    const wait = Math.min(30000, 2000 * 2 ** round) + Math.random() * 1000;
+    status(`${lastErr}; waiting ${Math.round(wait / 1000)} s`);
     await sleep(wait);
   }
   throw new Error(`Overpass failed: ${lastErr}`);

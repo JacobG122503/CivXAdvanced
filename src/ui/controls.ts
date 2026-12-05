@@ -131,9 +131,7 @@ export function initControls(a: TimeActions) {
         skipSamples = [];
         shownLeft = null;
       }
-      mode.textContent = c.holding
-        ? 'loading'
-        : c.skip
+      mode.textContent = c.skip
           ? `skipping ${c.skip.years} yr · ${Math.floor(c.skip.done * 100)}%`
           : c.paused
             ? 'paused'

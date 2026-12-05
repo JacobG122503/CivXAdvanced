@@ -171,11 +171,6 @@ export class Sim {
   seed: number;
   /** False until a world is created or loaded: no regions load, nothing runs. */
   started = false;
-  /** Time stands still until the regions requested at start have loaded. */
-  holding = false;
-  private holdSince = 0;
-  /** A new world's clock is set to the real time when it first runs. */
-  private fresh = false;
   /** Day the world began (for "years simulated"). */
   startDay = 0;
   /** Sim seconds of a year skip still to run, and its size. */
@@ -705,6 +700,11 @@ export class Sim {
     if (woken.length) r.everPopulated = true;
     this.singlesStale = true;
     this.post({ type: 'regionActivated', id: r.id, bbox: r.bbox, label: this.label(r), hydrated: woken.length, buildings: list.length });
+    const waiting = this.pendingSpawns.get(r.id);
+    if (waiting) {
+      this.pendingSpawns.delete(r.id);
+      for (const m of waiting) this.spawn(m);
+    }
   }
 
   /**
@@ -766,20 +766,6 @@ export class Sim {
     if (this.interCity.dirty) this.interCity.rebuild();
     if (this.graphDirty) this.rebuildWorld();
     else if (this.indexDirty) this.rebuildIndex();
-    if (this.holding) {
-      // The region manager requests regions once a second; wait for that, then for every download.
-      if (performance.now() - this.holdSince < 1500 || this.anyLoading()) return;
-      this.holding = false;
-      if (this.fresh) {
-        this.fresh = false;
-        const c = Clock.at(new Date());
-        c.speed = this.clock.speed;
-        c.paused = this.clock.paused;
-        this.clock = c;
-        this.lastDay = c.day;
-        this.startDay = c.day;
-      }
-    }
     if (this.skipLeft > 0) {
       const t0 = this.clock.t;
       this.advance(this.skipLeft, CONFIG.skipBudgetMs);
@@ -787,11 +773,6 @@ export class Sim {
       if (this.skipLeft <= 0) this.endSkip();
     } else if (!this.clock.paused) this.advance((realMs / 1000) * this.clock.speed, 12);
     if (!this.isFast()) this.router.process(CONFIG.routeBudgetMs, (job, path) => this.onRoute(job.personId, job.target, path));
-  }
-
-  private anyLoading() {
-    for (const r of this.regions.all()) if (r.loading && !r.detail) return true;
-    return false;
   }
 
   /** Jump ahead: life, births, deaths and migration run on day steps; travel is skipped. */
@@ -1270,10 +1251,17 @@ export class Sim {
    * People appear exactly where the click was, each with the nearest free home, then follow their
    * routine. Whoever finds no home here sets off for nearby towns with room.
    */
+  /** Spawns placed on a town whose map is still arriving: they happen the moment it's in. */
+  private pendingSpawns = new Map<number, Parameters<Sim['spawn']>[0][]>();
+
   spawn(m: { lng: number; lat: number; buildingId?: number; age?: number; sex?: 'M' | 'F'; count?: number; first?: string; last?: string }) {
     const r = this.regions.at(m.lng, m.lat);
     if (!r.detail) {
-      this.toast('Region not loaded', 'warn');
+      let l = this.pendingSpawns.get(r.id);
+      if (!l) this.pendingSpawns.set(r.id, (l = []));
+      l.push(m);
+      r.pinned = true;
+      r.lastWanted = performance.now();
       return;
     }
     const rng = this.rng;
@@ -1440,8 +1428,6 @@ export class Sim {
       year: this.clock.year,
       speed: this.clock.speed,
       paused: this.clock.paused,
-      holding: this.started && this.holding,
-      starting: this.started && this.holding,
       skip: this.skipLeft > 0 ? { done: 1 - this.skipLeft / this.skipTotal, years: Math.round(this.skipTotal / (365.2425 * DAY)) } : null,
       lagging: this.lagging,
     };
@@ -2612,7 +2598,6 @@ export class Sim {
     this.reset(s.seed ?? CONFIG.seed);
     // A resumed world runs at once: its people live on while their towns load in the background.
     this.started = true;
-    this.holding = false;
     this.rng = new Rng(s.rng);
     this.clock = new Clock(s.clock.startYear ?? CONFIG.startYear);
     this.clock.t = s.clock.t;
@@ -2840,8 +2825,6 @@ export class Sim {
     this.clock.speed = CONFIG.speed.default;
     this.lastDay = this.clock.day;
     this.startDay = this.clock.day;
-    this.holding = false;
-    this.fresh = false;
     this.skipLeft = this.skipTotal = 0;
     this.reg = new Registry();
     this.persons.clear();
@@ -2874,6 +2857,7 @@ export class Sim {
     this.popMilestone = 0;
     this.singles = new Map();
     this.transit = [];
+    this.pendingSpawns.clear();
     this.singlesStale = true;
     this.cen = { n: 0, stages: [0, 0, 0, 0, 0], ageSum: 0, adults: 0, employed: 0, migrating: 0, countries: 0, towns: 0, at: 0 };
   }
@@ -2882,9 +2866,14 @@ export class Sim {
   newWorld(center: [number, number], seed = CONFIG.seed) {
     this.reset(seed);
     this.started = true;
-    this.holding = true;
-    this.fresh = true;
-    this.holdSince = performance.now();
+    // Nobody lives here yet, so nothing waits for the map: the clock starts now (the real date and
+    // time) and streets and buildings fill in as they arrive.
+    const speed = this.clock.speed, paused = this.clock.paused;
+    this.clock = Clock.at(new Date());
+    this.clock.speed = speed;
+    this.clock.paused = paused;
+    this.lastDay = this.clock.day;
+    this.startDay = this.clock.day;
     const r = this.regions.at(center[0], center[1]);
     r.pinned = true;
     r.lastWanted = performance.now();
@@ -2929,7 +2918,7 @@ export class Sim {
         break;
       case 'skip':
         // Bounded only by the dates JavaScript can represent.
-        if (this.started && !this.holding) this.beginSkip(this.clock.yearsAhead(Math.max(0, Math.min(270000 - this.clock.year, Math.round(+m.years || 0)))));
+        if (this.started) this.beginSkip(this.clock.yearsAhead(Math.max(0, Math.min(270000 - this.clock.year, Math.round(+m.years || 0)))));
         break;
       case 'cancelSkip':
         this.endSkip();

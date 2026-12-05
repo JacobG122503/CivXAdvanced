@@ -17,7 +17,6 @@ import { initHud } from './ui/hud';
 import { initSummary } from './ui/summary';
 import { initInspector, type Selection } from './ui/inspector';
 import { initDocks, initSpawn } from './ui/spawn';
-import { initLoading } from './ui/loading';
 import { worldOverview } from './ui/worldview';
 import { initTree } from './ui/tree';
 import { initPeoplePanel } from './ui/peoplePanel';
@@ -54,10 +53,6 @@ const controls = initControls({
 const hud = initHud();
 const summary = initSummary();
 const spawn = initSpawn();
-const loadScreen = initLoading();
-let starting = false;
-/** Regions dropped while loading: their late progress reports don't count. */
-const dropped = new Set<number>();
 initDocks(['tools', 'inspector', 'hud']);
 // The user's building-type corrections, applied to every later load.
 const EDITS_KEY = 'ws.buildingEdits';
@@ -215,7 +210,6 @@ function modal(title: string, body: string, buttons: { label: string; primary?: 
   m.classList.remove('hidden');
 }
 
-setInterval(() => loadScreen.render(!picking && starting), 250);
 
 // Layer toggles and legend, remembered across launches.
 const LAYERS_KEY = 'ws.layers';
@@ -329,8 +323,6 @@ let pickName = '';
 /** Clear the world and ask where the next one begins. */
 function startPicker() {
   picking = true;
-  starting = false;
-  loadScreen.clear();
   live = false;
   gen++;
   worldStart = null;
@@ -466,7 +458,6 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
     }
     case 'clock':
       controls.update(m as ClockMsg);
-      starting = (m as ClockMsg).starting;
       break;
     case 'stats':
       hud.update(m as StatsMsg);
@@ -498,8 +489,6 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       dirty = true;
       break;
     case 'needRegion':
-      dropped.delete(m.id);
-      loadScreen.queued(m.id);
       loading.set(`region:${m.id}`, 'queued');
       loader.postMessage({ type: 'load', kind: 'region', id: m.id, bbox: m.bbox });
       break;
@@ -516,8 +505,6 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       rs.removeRegion(m.id);
       loader.postMessage({ type: 'cancel', kind: 'region', id: m.id });
       if (loading.get(`region:${m.id}`) === 'queued') loading.delete(`region:${m.id}`);
-      loadScreen.finish(m.id);
-      dropped.add(m.id);
       dirty = true;
       break;
     case 'personInfo':
@@ -577,12 +564,10 @@ loader.onmessage = (e: MessageEvent<AnyMsg>) => {
       if (m.text === 'done') loading.delete(key);
       else {
         loading.set(key, m.text);
-        if (m.kind === 'region' && !dropped.has(m.id)) loadScreen.status(m.id, m.stage, m.text, m.done, m.total);
       }
       break;
     case 'loaded':
       loading.delete(key);
-      if (m.kind === 'region') loadScreen.finish(m.id);
       if (m.kind === 'region') {
         rs.addRegion(m.render);
         send({ type: 'regionData', payload: m.sim }, buffersOf(m.sim));
@@ -594,7 +579,6 @@ loader.onmessage = (e: MessageEvent<AnyMsg>) => {
       break;
     case 'failed':
       loading.delete(key);
-      if (m.kind === 'region') loadScreen.finish(m.id);
       send({ type: m.kind === 'region' ? 'regionFailed' : 'tileFailed', id: m.id, reason: m.reason });
       break;
   }

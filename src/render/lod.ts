@@ -7,7 +7,6 @@ export interface Lod {
   agentRadius: number;
   markers: boolean;
   markerLabels: boolean;
-  regionOutlines: boolean;
 }
 
 export function lodFor(zoom: number): Lod {
@@ -19,6 +18,5 @@ export function lodFor(zoom: number): Lod {
     agentRadius: zoom < 13 ? 1.6 : zoom < 15 ? 2.4 : zoom < 17 ? 3.4 : 4.6,
     markers: zoom < 14.5,
     markerLabels: zoom >= 6 && zoom < 14.5,
-    regionOutlines: zoom >= 8,
   };
 }
