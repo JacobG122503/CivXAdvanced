@@ -429,7 +429,7 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
     const fare = tripCost(km, TRAVEL.PLANE) * unit.length * ea.cost;
     let cash = 0;
     for (const m of unit) cash += Math.max(0, m.cash);
-    hh.mode = chooseMode(hh.id, km, ea.code, eb.code, [lead.x, lead.y], [target.placeLng, target.placeLat], cash < fare);
+    hh.mode = sim.land ? TRAVEL.CAR : chooseMode(hh.id, km, ea.code, eb.code, [lead.x, lead.y], [target.placeLng, target.placeLat], cash < fare);
     hh.plan = null;
     const cost = tripCost(km, hh.mode) * unit.length * ea.cost;
     for (const m of unit) if (m.lifeStage === 'ADULT' || m.lifeStage === 'RETIRED') {
@@ -621,7 +621,7 @@ export function transitPos(sim: Sim, hh: Household): { pos: [number, number]; do
     const a: [number, number] = [hh.fromLng, hh.fromLat], b: [number, number] = [t.placeLng, t.placeLat];
     if (!hh.mode) {
       const from = sim.regions.at(a[0], a[1]);
-      hh.mode = chooseMode(hh.id, haversine(a[0], a[1], b[0], b[1]) / 1000, econOf(sim, from).code, econOf(sim, t).code, a, b, false);
+      hh.mode = sim.land ? TRAVEL.CAR : chooseMode(hh.id, haversine(a[0], a[1], b[0], b[1]) / 1000, econOf(sim, from).code, econOf(sim, t).code, a, b, false);
     }
     hh.plan = makePlan(hh.mode, a, b);
   }

@@ -564,8 +564,9 @@ export class RenderState {
         );
       }
     }
-    // Airports and ports: the big ones from far out, every airport closer in, codes when near.
-    if (this.zoom >= 3.5 && this.zoom < 13) {
+    // Airports and ports: the big ones from far out, every airport closer in, codes when near (a world
+    // built from scratch has none).
+    if (!this.scratch && this.zoom >= 3.5 && this.zoom < 13) {
       const v = vehicleAtlas();
       const airports = this.zoom >= 6.5 ? airportList : BIG_AIRPORTS;
       const sz = this.zoom >= 8 ? 15 : 11;
