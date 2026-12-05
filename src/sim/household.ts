@@ -26,6 +26,13 @@ export class Household {
   fed = 1;
   /** Money left with nobody to take it (an empty household's sale). */
   estate = 0;
+  /** Price level (town index × consumer prices) when the home was bought: its value moves with the market. */
+  buyIdx = 1;
+  /** The landlord renting them their home (a person id; 0 = a housing company). */
+  landlord = 0;
+  /** How a trip off the map is made (travel MODE; 0 = not decided), and its legs (worked out when needed). */
+  mode = 0;
+  plan: import('./travel').Plan | null = null;
 
   constructor(public id: number) {}
 }

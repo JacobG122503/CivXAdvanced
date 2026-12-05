@@ -22,6 +22,12 @@ import type { Person } from './person';
 import { EV } from './registry';
 import type { Region } from '../world/region';
 import type { Sim } from './sim';
+import { rulesFor, type Rules } from './rules';
+import { has, TRAIT } from './traits';
+import { homeValue, invest, layoffFactor, maybeBuyRental, priceLevel, rentIncome, sellRental, sharesValue } from './market';
+import { AREA, govQ } from './gov';
+import { healthFactor } from './health';
+import { bizValue, succession } from './business';
 
 export const EDU = { NONE: 0, HIGH: 1, BACHELOR: 2, MASTER: 3, DOCTORATE: 4 } as const;
 export const EDU_NAMES = ['No diploma', 'High school', "Bachelor's", "Master's", 'Doctorate'];
@@ -141,13 +147,34 @@ export const JOBS: [string, number, number, number][] = [
   ['Designer', SECTOR.CULTURE, 2, 60000],
   ['Director', SECTOR.CULTURE, 3, 95000],
   ['Priest', SECTOR.CULTURE, 2, 58000],
+  // Owners of their own business (rung 4: nobody is promoted into them).
+  ['Business owner', SECTOR.NONE, 4, 60000],
+  ['Farm owner', SECTOR.FARM, 4, 58000],
+  ['Shop owner', SECTOR.GROCERY, 4, 52000],
+  ['Restaurant owner', SECTOR.FOOD, 4, 52000],
+  ['Shop owner', SECTOR.RETAIL, 4, 55000],
+  ['Company founder', SECTOR.OFFICE, 4, 80000],
+  ['Contractor', SECTOR.INDUSTRY, 4, 66000],
+  ['Clinic owner', SECTOR.HEALTH, 4, 110000],
+  ['Hotelier', SECTOR.HOTEL, 4, 60000],
+  ['Transport operator', SECTOR.TRANSPORT, 4, 58000],
+  ['Studio owner', SECTOR.CULTURE, 4, 52000],
 ];
 /** Each job's sector, flat (looked up for every worker in big loops). */
 const JOB_SECTOR = Uint8Array.from(JOBS, (j) => j[1]);
 
 /** Occupations by sector and rung. */
 const LADDER: number[][][] = Array.from({ length: N_SECTORS }, () => [[], [], [], []]);
-JOBS.forEach(([, s, rung], i) => LADDER[s][rung].push(i));
+JOBS.forEach(([, s, rung], i) => {
+  if (rung < 4) LADDER[s][rung].push(i);
+});
+/** The owner's job, by sector. */
+export const OWNER_JOB: number[] = [];
+JOBS.forEach(([, s, rung], i) => {
+  if (rung === 4) OWNER_JOB[s] = i;
+});
+for (let s = 0; s < N_SECTORS; s++) OWNER_JOB[s] ??= OWNER_JOB[SECTOR.NONE];
+export const ownerTitle = (sector: number) => JOBS[OWNER_JOB[sector] ?? OWNER_JOB[0]][0];
 // Unknown workplaces are offices.
 LADDER[SECTOR.NONE] = LADDER[SECTOR.OFFICE];
 
@@ -173,8 +200,6 @@ const GDP: Record<string, number> = Object.fromEntries(
     .split(' ')
     .map((x) => [x.slice(0, 2), parseFloat(x.slice(2))]),
 );
-/** Where a degree costs little or nothing. */
-const FREE_TUITION = new Set('DE AT CZ SK PL SI HR NO SE FI DK IS EE LV LT FR BE NL LU IE GR TR AR UY BR MX CU AR SC MU'.split(' '));
 
 /** US costs, per month. */
 const BASE = {
@@ -193,21 +218,44 @@ const BASE = {
   assistanceChild: 180,
   /** A basic state pension, a year. */
   pension: 14000,
+  /** A day in hospital. */
+  hospitalDay: 2800,
 };
+export const BASE_FOR = BASE;
 
 export interface Econ {
-  /** Wage level against the US (1 = US). */
+  /** Wage level against the US (1 = US), in real terms. */
   wage: number;
-  /** Price level against the US. */
+  /** Pay in money: the wage level with the world's pay index (inflation) on top. */
+  pay: number;
+  /** Price level against the US, with inflation. */
   cost: number;
-  /** Rent level of the town against a mid-sized city. */
+  /** Rent level of the town against a mid-sized city, with its housing market and last year's prices. */
   city: number;
   code: string;
+  rules: Rules;
+  /** The town's local income tax; what its schools and roads are like (1 = usual). */
+  local: number;
+  school: number;
+  roads: number;
+}
+
+const rulesCache = new Map<string, Rules>();
+export function rulesOf(code: string): Rules {
+  let r = rulesCache.get(code);
+  if (!r) rulesCache.set(code, (r = rulesFor(code, GDP[code] ?? 20)));
+  return r;
 }
 
 /** A region's wage and price levels, from its country and the size of its town. */
+const NO_ECON: Econ = { wage: 0.24, pay: 0.24, cost: 0.3, city: 1, code: '', rules: rulesFor('', 20), local: 0, school: 1, roads: 1 };
 export function econOf(sim: Sim, r: Region | undefined): Econ {
-  if (!r) return { wage: 0.24, cost: 0.3, city: 1, code: '' };
+  if (!r) {
+    const m = sim.market;
+    NO_ECON.pay = 0.24 * m.wageIdx;
+    NO_ECON.cost = 0.3 * m.cpi;
+    return NO_ECON;
+  }
   if (r.econ) return r.econ;
   const ci = sim.countryOf(r);
   const code = ci >= 0 && sim.gaz ? sim.gaz.codes[ci].toUpperCase() : '';
@@ -215,7 +263,11 @@ export function econOf(sim: Sim, r: Region | undefined): Econ {
   // The bigger the place, the dearer the homes (a village 0.6, a city of a million 1.2).
   const pop = Math.max(r.placePop, 1);
   const city = Math.max(0.6, Math.min(1.45, 0.6 + 0.2 * Math.log10(pop / 1000 + 1) * 1.5));
-  r.econ = { wage: g, cost: Math.pow(g, 0.85), city, code };
+  const m = sim.market, gov = r.gov;
+  r.econ = {
+    wage: g, pay: g * m.wageIdx, cost: Math.pow(g, 0.85) * m.cpi, city: city * r.priceIndex * ((m.cpiLag || m.cpi) / m.cpi), code, rules: rulesOf(code),
+    local: gov ? gov.tax : 0, school: gov ? gov.q[AREA.SCHOOLS] : 1, roads: gov ? gov.q[AREA.ROADS] : 1,
+  };
   return r.econ;
 }
 
@@ -276,7 +328,14 @@ export function initPerson(sim: Sim, p: Person, age: number) {
   p.cash = Math.round(yearly * years * (0.4 + sim.rng.next() * 1.2));
   // Grown-ups arrive with enough to get by for a few months.
   if (age >= 18) p.cash = Math.max(p.cash, Math.round(5 * (townRent(sim, r) + BASE.food * e.cost)));
-  if (p.edu >= EDU.BACHELOR && age < 40 && !FREE_TUITION.has(e.code)) p.loan = Math.round(BASE.tuition * e.cost * 4 * 0.6 * Math.max(0, (40 - age) / 18));
+  if (p.edu >= EDU.BACHELOR && age < 40 && !e.rules.free) p.loan = Math.round(BASE.tuition * e.cost * 4 * 0.6 * Math.max(0, (40 - age) / 18));
+  // The established keep some of their savings in shares; the frugal more.
+  if (age >= 30 && p.cash > 0) {
+    const share = (has(p, TRAIT.FRUGAL) ? 0.5 : 0.3) * (age >= 50 ? 1.2 : 1);
+    const put = p.cash * Math.min(0.7, share);
+    p.cash -= put;
+    p.shares += put / sim.market.stock;
+  }
 }
 
 function rollEducation(sim: Sim, p: Person, e: Econ): number {
@@ -291,13 +350,15 @@ function rollEducation(sim: Sim, p: Person, e: Econ): number {
 /** Chance of finishing high school: nearly everyone in rich countries, fewer in poor ones. */
 function hsChance(p: Person, e: Econ) {
   const dev = clamp(0.35 + 0.65 * Math.sqrt(e.wage), 0.3, 1);
-  return clamp(dev * (0.72 + 0.4 * p.talent), 0.05, 0.98);
+  const will = has(p, TRAIT.LAZY) ? 0.85 : has(p, TRAIT.AMBITIOUS) ? 1.08 : 1;
+  return clamp(dev * (0.72 + 0.4 * p.talent) * (0.88 + 0.12 * e.school) * will, 0.05, 0.98);
 }
 
 /** Chance a high-school graduate goes on to college: talent, family schooling, money. */
 function collegeChance(p: Person, e: Econ, parentsEdu: number, poor = false) {
   const dev = clamp(0.25 + 0.75 * Math.sqrt(e.wage), 0.2, 1);
-  return clamp(dev * (-0.05 + 0.75 * p.talent + 0.12 * Math.min(2, parentsEdu)) * (poor ? 0.7 : 1), 0.02, 0.92);
+  const will = has(p, TRAIT.LAZY) ? 0.6 : has(p, TRAIT.AMBITIOUS) ? 1.4 : 1;
+  return clamp(dev * (-0.05 + 0.75 * p.talent + 0.12 * Math.min(2, parentsEdu)) * (poor && !e.rules.free ? 0.7 : 1) * (0.85 + 0.15 * e.school) * will, 0.02, 0.92);
 }
 
 const mixOf = (r: Region | undefined) => (r && r.placePop > 0 && r.placePop < 5000 ? SECTOR_MIX_RURAL : SECTOR_MIX);
@@ -355,13 +416,19 @@ function pickOcc(sim: Sim, p: Person, sector: number, fresh: boolean): number {
 }
 
 /** Yearly gross pay: the occupation's going rate, the country's wage level, experience and knack. */
-export function wageFor(_sim: Sim, p: Person, occ: number, e: Econ): number {
+export function wageFor(sim: Sim, p: Person, occ: number, e: Econ): number {
   const base = JOBS[occ][3];
   const expF = 1 + 0.022 * Math.min(p.exp, 25);
   const knack = 0.82 + 0.36 * p.talent;
   // Everyone's pay differs a little, for good.
   const own = 0.9 + (((p.id * 2654435761) >>> 0) % 1000) / 5000;
-  return Math.round((base * e.wage * expF * knack * own) / 100) * 100;
+  const drive = has(p, TRAIT.AMBITIOUS) ? 1.06 : has(p, TRAIT.LAZY) ? 0.93 : 1;
+  const record = p.record ? 0.9 : 1;
+  const pay = base * e.pay * expF * knack * own * drive * record;
+  // No less than the minimum wage, where there is one.
+  const floor = e.rules.minWage * sim.market.wageIdx;
+  const step = Math.max(1, Math.pow(10, Math.floor(Math.log10(Math.max(pay, floor, 1))) - 2));
+  return Math.round(Math.max(pay, floor) / step) * step;
 }
 
 /** Someone starts a job (or, with `quiet`, already had it): their occupation and pay. */
@@ -435,7 +502,8 @@ export function career(sim: Sim, p: Person, age: number, months: number) {
     p.exp += years;
     const occ = p.occ >= 0 ? p.occ : -1;
     const rung = occ >= 0 ? JOBS[occ][2] : 0;
-    if (occ >= 0 && rung < maxRung(p) && rng.chance(1 - Math.pow(1 - 0.07 * (0.6 + p.talent), years))) {
+    const drive = has(p, TRAIT.AMBITIOUS) ? 1.6 : has(p, TRAIT.LAZY) ? 0.45 : 1;
+    if (occ >= 0 && rung < 4 && rung < maxRung(p) && rng.chance(1 - Math.pow(1 - 0.07 * (0.6 + p.talent) * drive, years))) {
       const lad = LADDER[JOBS[occ][1]];
       const up = lad[rung + 1];
       if (up?.length) {
@@ -444,12 +512,19 @@ export function career(sim: Sim, p: Person, age: number, months: number) {
         if (sim.tally) sim.tally.promotions++;
       }
     }
+    // Pay keeps up with the times (it rarely goes down; in a recession it stalls). Owners pay
+    // themselves a modest salary and take the profits.
     if (p.occ >= 0) {
-      p.wage = wageFor(sim, p, p.occ, e);
+      const w = wageFor(sim, p, p.occ, e) * (JOBS[p.occ][2] === 4 ? 0.7 : 1);
+      p.wage = Math.max(sim.market.phase === 2 ? p.wage : p.wage * 0.98, w);
       if (p.wage > p.peak) p.peak = p.wage;
     }
   }
-  if (rng.chance(1 - Math.pow(1 - 0.025, months / 12))) {
+  // Owners don't fire themselves; their business may still fail.
+  if (p.owns && p.biz === p.owns) return;
+  // Jobs end now and then (a business in trouble also cuts staff: see business.ts).
+  const fired = (p.biz ? 0.016 : 0.025) * layoffFactor(sim) * (has(p, TRAIT.LAZY) ? 1.6 : has(p, TRAIT.AMBITIOUS) ? 0.8 : 1);
+  if (rng.chance(1 - Math.pow(1 - fired, months / 12))) {
     reg.event(p.id, today, EV.LAID_OFF, 0);
     sim.setJob(p, null);
     p.workPending = false;
@@ -545,23 +620,29 @@ export function townRent(sim: Sim, r: Region | undefined, people = 1): number {
 }
 
 function taxRate(gross: number, e: Econ) {
-  return 0.1 + 0.24 * Math.pow(clamp(gross / (250000 * e.wage), 0, 1), 0.6);
+  return (0.1 + 0.24 * Math.pow(clamp(gross / (250000 * e.pay), 0, 1), 0.6)) * e.rules.tax + e.local;
 }
 
 /** How much a person brings in a month (after tax), and from what. */
 function personIncome(sim: Sim, p: Person, e: Econ, out: Budget) {
+  if (p.prisonUntil > sim.clock.day) return;
   if (p.lifeStage === 'ADULT') {
     if (p.study) return;
+    if (p.health & 2 && !working(p)) {
+      // Disability benefits: part of what they earned, at least the basic help.
+      out.benefits += Math.max(BASE.assistance * 1.5 * e.cost, Math.min(p.peak * 0.5, 50000 * e.pay) / 12);
+      return;
+    }
     if (working(p)) {
       if (p.occ < 0) startJob(sim, p, sectorOfJob(sim, p), true);
       const gross = p.wage / 12;
       const tax = gross * taxRate(p.wage, e);
       out.wages += gross - tax;
       out.tax += tax;
-    } else if (p.unemployedMonths <= 6 && p.wage > 0) out.benefits += Math.min(p.wage * 0.5, 60000 * e.wage) / 12;
+    } else if (p.unemployedMonths <= 6 && p.wage > 0) out.benefits += Math.min(p.wage * 0.5, 60000 * e.pay) / 12;
     else out.benefits += BASE.assistance * e.cost;
   } else if (p.lifeStage === 'RETIRED') {
-    out.pensions += (BASE.pension * e.wage + 0.35 * p.peak) / 12;
+    out.pensions += (BASE.pension * e.pay * Math.min(1, e.rules.pension / 0.35) + e.rules.pension * p.peak) / 12;
   }
 }
 
@@ -581,19 +662,28 @@ export function budgetOf(sim: Sim, hh: Household, members?: Person[], into?: Bud
   const out: Budget = into ? clearBudget(into) : newBudget();
   const foodPrice = BASE.food * e.cost * (r?.foodPrice ?? 1);
   out.foodPrice = foodPrice;
-  let kids = 0;
+  let kids = 0, spendShare = 0.9, nGrown = 0;
+  const today = sim.clock.day;
   for (const p of members) {
     personIncome(sim, p, e, out);
+    // In prison, the state feeds them.
+    if (p.prisonUntil > today) continue;
     out.food += foodPrice * (FOOD_SHARE[p.lifeStage] ?? 1);
+    if (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') {
+      nGrown++;
+      if (nGrown === 1) spendShare = 0;
+      spendShare += has(p, TRAIT.FRUGAL) ? 0.75 : has(p, TRAIT.RECKLESS) ? 0.99 : 0.9;
+    }
     const adult = p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED';
     if (adult) out.other += BASE.otherAdult * e.cost;
     else {
       out.other += BASE.otherChild * e.cost;
       kids++;
     }
-    if (working(p)) out.transport += BASE.commute * e.cost;
-    else if (adult) out.transport += BASE.commute * 0.3 * e.cost;
-    if (p.study) out.tuition += (FREE_TUITION.has(e.code) ? 0.04 : 1) * (BASE.tuition * e.cost) / 12;
+    const roads = 1.15 - 0.15 * e.roads;
+    if (working(p)) out.transport += BASE.commute * e.cost * roads;
+    else if (adult) out.transport += BASE.commute * 0.3 * e.cost * roads;
+    if (p.study) out.tuition += (e.rules.free ? 0.04 : 1) * (BASE.tuition * e.cost) / 12;
     if (p.loan > 0 && !p.study && working(p)) out.loans += Math.min(p.loan, Math.max(100 * e.cost, p.loan * 0.011));
   }
   // Families with nothing coming in get help for the children too.
@@ -611,16 +701,20 @@ export function budgetOf(sim: Sim, hh: Household, members?: Person[], into?: Bud
   // Everything else (clothes, health, phones, holidays...): at least the basics, and households
   // that can spend most of what's left, saving about a tenth of what comes in.
   const fixed = out.housing + out.food + out.transport + out.tuition + out.loans;
-  out.other = Math.max(out.other, out.income * 0.9 - fixed);
+  if (nGrown) spendShare /= nGrown;
+  out.other = Math.max(out.other, out.income * spendShare - fixed);
   out.spend = fixed + out.other;
   return out;
 }
+
+/** Money someone can lay hands on: savings, and shares they could sell. */
+export const liquid = (sim: Sim, p: Person) => p.cash + (p.shares > 0 ? p.shares * sim.market.stock * 0.97 : 0);
 
 export function householdCash(sim: Sim, hh: Household): number {
   let c = 0;
   for (const id of hh.members) {
     const p = sim.persons.get(id);
-    if (p && p.lifeStage !== 'INFANT' && p.lifeStage !== 'CHILD') c += p.cash;
+    if (p && p.lifeStage !== 'INFANT' && p.lifeStage !== 'CHILD') c += liquid(sim, p);
   }
   return c;
 }
@@ -686,7 +780,8 @@ export function runBudget(sim: Sim, hh: Household) {
   }
   // What they can spend: savings, plus some credit if money comes in.
   let pool = 0;
-  for (let k = 0; k < n; k++) if (payer(M[k])) pool += M[k].cash;
+  // Shares count: they're sold when the cash runs out.
+  for (let k = 0; k < n; k++) if (payer(M[k])) pool += liquid(sim, M[k]);
   const credit = earned > 0 ? (earned / months) * 2 : 0;
   let can = pool + credit;
   // Students' living costs (and tuition) can always be met by a student loan.
@@ -728,6 +823,15 @@ export function runBudget(sim: Sim, hh: Household) {
     const w = weights ? weights[k] : INC[k];
     p.cash -= weightSum > 0 ? (paid * w) / weightSum : paid / nPayers;
   }
+  // Overdrawn: shares are sold first.
+  for (let k = 0; k < n; k++) {
+    const p = M[k];
+    if (p.cash < 0 && p.shares > 0) {
+      const sell = Math.min(p.shares, -p.cash / sim.market.stock);
+      p.shares -= sell;
+      p.cash += sell * sim.market.stock * 0.97;
+    }
+  }
   // Students cover any shortfall with their loans (rather than overdraft).
   if (nStudents && borrowed > 0) {
     const take = borrowed / nStudents;
@@ -746,8 +850,28 @@ export function runBudget(sim: Sim, hh: Household) {
       if (payer(p) && p.loan > 0 && !p.study) p.loan = Math.max(0, p.loan - (loanPaid * p.loan) / lsum);
     }
   }
-  // Interest: on savings, on debts, on student loans.
+  // Landlords: rent from the homes they let.
+  for (let k = 0; k < n; k++) {
+    const p = M[k];
+    if (!p.homes) continue;
+    const lr = sim.regions.get(p.homesAt);
+    const got = rentIncome(sim, p, townRent(sim, lr, 2), months);
+    p.cash += got;
+    p.lastIncome += (got / months) * 12;
+  }
+  // The well off spend some of their wealth (not just their income).
   const yrs = months / 12;
+  for (let k = 0; k < n; k++) {
+    const p = M[k];
+    if (!payer(p)) continue;
+    const worth = p.cash + p.shares * sim.market.stock;
+    const keep = b.spend * 12 * 8;
+    if (worth > keep) {
+      const use = (worth - keep) * (has(p, TRAIT.FRUGAL) ? 0.02 : has(p, TRAIT.RECKLESS) ? 0.07 : 0.04) * yrs;
+      p.cash -= use;
+    }
+  }
+  // Interest: on savings, on debts, on student loans.
   let c0: Person | null = null, c1: Person | null = null;
   for (let k = 0; k < n; k++) {
     const p = M[k];
@@ -777,8 +901,17 @@ export function runBudget(sim: Sim, hh: Household) {
   }
   for (let k = 0; k < n; k++) {
     const p = M[k];
-    if (fed < 0.75) p.hungry += months;
+    if (fed < 0.75 && p.prisonUntil <= today) p.hungry += months;
     else if (p.hungry) p.hungry = Math.max(0, p.hungry - months * 2);
+  }
+  // Savings into shares (or shares sold to cover a shortfall); the well off buy homes to let.
+  const r = hh.regionId != null ? sim.regions.get(hh.regionId) : undefined;
+  for (let k = 0; k < n; k++) {
+    const p = M[k];
+    if (!payer(p) || p.study) continue;
+    if (p.cash < 0 && p.homes) sellRental(sim, p, townRent(sim, sim.regions.get(p.homesAt), 2) * 12 * PRICE_YEARS);
+    invest(sim, p, b.spend / Math.max(1, nPayers), has(p, TRAIT.FRUGAL), has(p, TRAIT.RECKLESS));
+    if (hh.tenure !== TENURE.RENT && r && earned > 0) maybeBuyRental(sim, p, r, townRent(sim, r, 2) * 12 * PRICE_YEARS, b.spend, months, has(p, TRAIT.FRUGAL) || has(p, TRAIT.AMBITIOUS));
   }
   // Three months behind on the rent (or the mortgage): out.
   if (hh.regionId != null && hh.arrears >= 3) {
@@ -796,6 +929,7 @@ export function runBudget(sim: Sim, hh: Household) {
     if (age >= 24 && age <= 62 && cash >= price * 0.2 + b.spend * 4 && price * 0.8 * ANNUITY + (b.spend - b.housing) <= monthly * 0.95 && sim.rng.chance(0.25 * months)) {
       hh.tenure = TENURE.MORTGAGE;
       hh.price = price;
+      hh.buyIdx = priceLevel(sim, r);
       hh.mortgage = price * 0.8;
       let left = price * 0.2;
       let first: Person | null = null;
@@ -817,7 +951,7 @@ export function runBudget(sim: Sim, hh: Household) {
 /** A household gives up its home (moving, evicted, or gone): an owned one is sold, the mortgage paid off. */
 export function sellHome(sim: Sim, hh: Household, forced = false) {
   if (hh.tenure === TENURE.RENT) return;
-  const equity = hh.price * (forced ? 0.85 : 0.97) - hh.mortgage;
+  const equity = homeValue(sim, hh) * (forced ? 0.85 : 0.97) - hh.mortgage;
   hh.tenure = TENURE.RENT;
   hh.price = 0;
   hh.mortgage = 0;
@@ -832,18 +966,64 @@ export function sellHome(sim: Sim, hh: Household, forced = false) {
 
 /** What someone leaves: to their partner, else their children, else whoever they lived with. */
 export function bequeath(sim: Sim, p: Person, estate: number) {
-  if (!(estate > 0)) return;
+  // A business is handed down (or sold, the money going with the rest).
+  estate += succession(sim, p);
+  estate += sharesValue(sim, p);
+  p.shares = 0;
   const reg = sim.reg;
   const partner = p.partnerId != null ? sim.persons.get(p.partnerId) : undefined;
   let heirs: Person[] = partner ? [partner] : [];
+  const kids = !heirs.length;
   if (!heirs.length) heirs = reg.kids(p.id).map((k) => sim.persons.get(k)!).filter(Boolean);
   if (!heirs.length && p.householdId != null) heirs = [...(sim.households.get(p.householdId)?.members ?? [])].map((k) => sim.persons.get(k)!).filter((q) => q && q !== p);
-  if (!heirs.length) return;
+  // Let homes go to one heir (the eldest), or are sold.
+  if (p.homes) {
+    const lr = sim.regions.get(p.homesAt);
+    const heir = heirs.slice().sort((a, b) => a.birthDay - b.birthDay)[0];
+    if (heir && (!heir.homes || heir.homesAt === p.homesAt)) {
+      heir.homes += p.homes;
+      heir.homesAt = p.homesAt;
+    } else estate += p.homes * townRent(sim, lr, 2) * 12 * PRICE_YEARS * 0.95;
+    p.homes = 0;
+  }
+  if (!(estate > 0) || !heirs.length) return;
+  const today = sim.clock.day;
+  const e = econOf(sim, sim.regions.get(p.regionId));
+  // Estate tax on large fortunes.
+  const free = 1e6 * e.cost;
+  if (estate > free && e.rules.estate > 0) estate -= (estate - free) * e.rules.estate;
+  // Children dividing a fortune sometimes fall out over it (and the lawyers take their share).
+  if (kids && heirs.length >= 2 && estate > 300000 * e.cost && sim.rng.chance(0.2 + 0.05 * heirs.length)) {
+    estate *= 0.85 - sim.rng.next() * 0.1;
+    for (const h of heirs) reg.event(h.id, today, EV.FEUD, p.id);
+    if (sim.tally) sim.tally.feuds++;
+    if (heirs.some((h) => sim.isFav(h.id)) || sim.isFav(p.id)) sim.chron([`The heirs of `, p.id, ` fight over the estate`], true);
+  }
   const each = estate / heirs.length;
   for (const h of heirs) {
     h.cash += each;
-    if (each >= 1000) reg.event(h.id, sim.clock.day, EV.INHERITED, p.id);
+    if (each >= 1000) reg.event(h.id, today, EV.INHERITED, p.id);
   }
+}
+
+/** What someone owns, less what they owe: savings, shares, let homes, their share of their home, their business. */
+export function netWorth(sim: Sim, p: Person, hh?: Household): number {
+  let w = p.cash + p.shares * sim.market.stock - p.loan;
+  if (p.homes) w += p.homes * townRent(sim, sim.regions.get(p.homesAt), 2) * 12 * PRICE_YEARS;
+  if (p.owns) {
+    const b = sim.businesses.get(p.owns);
+    if (b) w += bizValue(b);
+  }
+  hh ??= p.householdId != null ? sim.households.get(p.householdId) : undefined;
+  if (hh && hh.tenure !== TENURE.RENT && (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED')) {
+    let adults = 0;
+    for (const id of hh.members) {
+      const q = sim.persons.get(id);
+      if (q && (q.lifeStage === 'ADULT' || q.lifeStage === 'RETIRED')) adults++;
+    }
+    w += (homeValue(sim, hh) - hh.mortgage) / Math.max(1, adults);
+  }
+  return w;
 }
 
 /**
@@ -859,7 +1039,7 @@ export function canAfford(sim: Sim, unit: Person[], r: Region | undefined, depos
   for (const p of unit) {
     if (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') {
       adults++;
-      cash += p.cash;
+      cash += liquid(sim, p);
     }
     one.wages = one.pensions = one.benefits = 0;
     personIncome(sim, p, e, one);
@@ -872,8 +1052,8 @@ export function canAfford(sim: Sim, unit: Person[], r: Region | undefined, depos
 }
 
 /** Extra yearly risk of dying from going hungry, living rough, and too few doctors and nurses. */
-export function healthRisk(_sim: Sim, p: Person, r: Region | undefined): number {
-  let f = r ? r.healthRisk : 1;
+export function healthRisk(sim: Sim, p: Person, r: Region | undefined): number {
+  let f = (r ? r.healthRisk : 1) * healthFactor(sim, p, r);
   if (p.hungry >= 3) f *= 1 + Math.min(2.5, p.hungry / 8);
   if (!p.housed && p.state !== 'MIGRATING' && p.lifeStage !== 'INFANT') f *= 1.8;
   return f;
@@ -943,9 +1123,10 @@ export function townEconomy(sim: Sim) {
     r.foodPrice = (1 + 0.2 * (1 - grow)) * (1 + 0.6 * (1 - sell));
     r.foodSupply = sell;
     // About 40 health workers per 1,000 people is full care.
-    const h = people ? Math.min(1, (care * 1000) / people / 40) : 0;
+    const h = people ? Math.min(1.15, ((care * 1000) / people / 40) * (0.7 + 0.3 * govQ(r, AREA.HEALTH))) : 0;
     r.healthCare = h;
     r.healthRisk = 1.3 - 0.35 * h;
+    r.healthCare = Math.min(1, h);
     r.sectorWorkers = a;
     // Workers wanted, by sector, from the town's own mix against the usual one.
     let workers = 0;
@@ -1034,7 +1215,7 @@ export function econStats(sim: Sim, people: Iterable<Person>): EconStats {
     if (st !== 'ADULT' && st !== 'RETIRED') continue;
     adults++;
     if (today - p.birthDay >= 25 * YEAR_DAYS) edu[p.edu]++;
-    const w = p.cash - p.loan;
+    const w = netWorth(sim, p);
     worth.push(w);
     totalWealth += w;
     top5(richest, p.id, w);

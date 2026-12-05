@@ -34,7 +34,8 @@ export function goalFor(sim: Sim, p: Person, minute: number, day: number, weeken
       return { b: p.schoolId, state: 'AT_SCHOOL' };
     }
     if (stage === 'ADULT' && (p.workId != null || p.workPending) && minute >= 9 * 60 + off - 30 && minute < 17 * 60 + off) {
-      return { b: p.workId, state: 'AT_WORK' };
+      // A business with no premises is run from home.
+      return { b: p.workId ?? (p.owns ? home : null), state: 'AT_WORK' };
     }
   }
 

@@ -53,6 +53,36 @@ export const EV = {
   INHERITED: 19,
   /** The next move was to go to college. */
   WHY_STUDY: 20,
+  /** Started a business; arg = string id of its name. */
+  FOUNDED: 21,
+  /** Their business went bust; arg = string id of its name. */
+  BANKRUPT: 22,
+  /** Took over the family business; arg = string id of its name. */
+  TOOK_OVER: 23,
+  /** Bought a business; arg = string id of its name. */
+  BOUGHT_BIZ: 24,
+  /** Elected mayor; arg = string id of the town. */
+  ELECTED: 25,
+  /** Ran for mayor and lost; arg = string id of the town. */
+  LOST_VOTE: 26,
+  /** Fell ill (in hospital); arg = string id of what and how long. */
+  ILL: 27,
+  /** Left with a disability. */
+  DISABLED: 28,
+  /** Committed a crime; arg = string id of what. */
+  CRIME: 29,
+  /** Convicted (without prison); arg = string id of what. */
+  CONVICTED: 30,
+  /** Sent to prison; arg = string id of the sentence. */
+  PRISON: 31,
+  /** Released from prison. */
+  RELEASED: 32,
+  /** Robbed or attacked; arg = string id of what. */
+  VICTIM: 33,
+  /** How they met their new partner (social.MET). */
+  MET: 34,
+  /** Fought with the other heirs over an estate; arg = whose. */
+  FEUD: 35,
 } as const;
 
 type Int32Col = 'birth' | 'death' | 'mother' | 'father' | 'partner' | 'first' | 'last' | 'bornIn' | 'diedIn' | 'kidHead' | 'nextM' | 'nextF' | 'evHead';

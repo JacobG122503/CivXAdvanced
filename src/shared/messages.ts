@@ -137,6 +137,8 @@ export interface PersonInfo {
   income?: string;
   /** Schooling, work and money. */
   money?: PersonMoney;
+  /** Character, friends, health, the law, business, property, office. */
+  life?: PersonLife;
   household: PersonRef[];
   partner: PersonRef | null;
   partnerSince?: string;
@@ -204,6 +206,75 @@ export interface PersonMoney {
     arrears: number;
   };
   hungry: boolean;
+}
+
+/** The rest of a life: character, friends, health, the law, business, property, office. */
+export interface PersonLife {
+  traits: string[];
+  friends: { ref: PersonRef; how: string }[];
+  /** "Long-term condition", "Disability", "In hospital". */
+  health: string[];
+  /** "In prison until 2045". */
+  prison?: string;
+  record: number;
+  business?: BizInfo;
+  /** Owner of the business they work for, or the public employer. */
+  employer?: string;
+  landlord?: PersonRef;
+  homesLet?: { n: number; town: string; value: number };
+  shares: number;
+  worth: number;
+  /** "Mayor of Ede since 2031". */
+  mayor?: string;
+  /** "Grew up poor". */
+  origin?: string;
+  /** How a long move is being made, and where they are on it. */
+  travel?: string;
+}
+
+/** A business, for the panels. */
+export interface BizInfo {
+  id: number;
+  name: string;
+  sector: string;
+  owner: PersonRef | null;
+  founder: PersonRef | null;
+  /** Year it opened; generations of the family running it. */
+  founded: number;
+  gen: number;
+  staff: number;
+  revenue: number;
+  profit: number;
+  /** What the owner took out last year; money in the bank. */
+  drawn: number;
+  cash: number;
+  /** Building on the map, if any. */
+  building: number | null;
+  town: string;
+}
+
+/** A town's government, for the town view. */
+export interface GovInfo {
+  mayor: PersonRef | null;
+  /** Year the mayor took office, terms served, year of the next election. */
+  since: number;
+  terms: number;
+  next: number;
+  tax: number;
+  areas: string[];
+  spend: number[];
+  /** What the spending buys against the usual (1). */
+  q: number[];
+  treasury: number;
+  revenue: number;
+  crimes: number;
+  past: PersonRef[];
+}
+
+/** Yearly figures for the charts. */
+export interface Series {
+  y: number[];
+  [k: string]: number[];
 }
 
 export interface TreeNode {
@@ -295,6 +366,16 @@ export interface WorldStatsMsg {
   chronicle: ChronicleLine[];
   favs: FavSummary;
   econ: EconSummary;
+  /** The world economy now, and year by year. */
+  market: { phase: string; growth: number; inflation: number; cpi: number; stock: number; stockRet: number; reforms: number; phaseYears: number };
+  econHist: Series;
+  /** Life expectancy by income fifth (poorest first; 0 = not enough deaths yet). */
+  lifeByIncome: number[];
+  dynasties: { name: string; country: string; worth: number; n: number; top: PersonRef }[];
+  businesses: number;
+  bigBusinesses: BizInfo[];
+  prisoners: number;
+  landlords: number;
 }
 
 /** Everyone the player has favourited, at a glance. */
@@ -355,7 +436,7 @@ export interface EconSummary {
   richest: { ref: PersonRef; v: number }[];
   earners: { ref: PersonRef; v: number }[];
   /** For a town: food costs against normal, share of food needs met nearby, health care, rent of a typical home. */
-  place?: { foodPrice: number; foodSupply: number; healthCare: number; rent: number; wageLevel: number };
+  place?: { foodPrice: number; foodSupply: number; healthCare: number; rent: number; wageLevel: number; priceIndex: number };
 }
 
 /** A town (every region sharing its name in one country) or a whole country. */
@@ -408,6 +489,12 @@ export interface PlaceStatsMsg {
   records: { label: string; ref?: PersonRef; value: string }[];
   favorites: PersonRef[];
   econ?: EconSummary;
+  /** A town's government, businesses and yearly figures; a country's rules. */
+  gov?: GovInfo;
+  businesses?: BizInfo[];
+  nBusinesses?: number;
+  hist?: Series;
+  rules?: string[];
 }
 
 export interface RegionInfo {
@@ -454,6 +541,7 @@ export interface BuildingInfo {
   students: number;
   region: string;
   pos: [number, number];
+  biz?: BizInfo;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -488,6 +576,25 @@ export interface SkipSummaryMsg {
     layoffs: number;
     homesBought: number;
     evictions: number;
+  };
+  /** The economy and society over the skip: counts, and prices and shares now against then (×). */
+  society: {
+    recessions: number;
+    crashes: number;
+    founded: number;
+    bankrupt: number;
+    elections: number;
+    hospital: number;
+    crimes: number;
+    convictions: number;
+    jailed: number;
+    homesBuilt: number;
+    rentalsBought: number;
+    feuds: number;
+    refused: number;
+    inflation: number;
+    stocks: number;
+    reforms: number;
   };
   deathAge: number;
   oldestDeath: { id: number; name: string; age: number } | null;

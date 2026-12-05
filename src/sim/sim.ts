@@ -12,7 +12,7 @@ import type {
   AnyMsg, BuildingInfo, ClockMsg, DaySegment, FamilyTreeMsg, FavoriteEntry, PersonInfo, PersonRef, RegionInfo, RegionsMsg, StatsMsg,
   EconSummary, FavSummary, PlacePerson, PlaceStatsMsg, StoryLine, TreeNode, WorldStatsMsg,
 } from '../shared/messages';
-import { KIND_NAMES, ROLE, SECTOR_NAMES, STATES, type RegionSimPayload, type TilePayload } from '../shared/types';
+import { KIND_NAMES, ROLE, SECTOR, SECTOR_NAMES, STATES, type RegionSimPayload, type TilePayload } from '../shared/types';
 import { pathPos, Router } from '../path/router';
 import { Building, buildingsFromPayload } from '../world/buildings';
 import type { Gazetteer } from '../world/gazetteer';
@@ -32,11 +32,17 @@ import { ALIVE, EV, FLAG, Registry, UNKNOWN } from './registry';
 import { Rng } from './rng';
 import { goalFor } from './schedule';
 import { classifyAs } from '../data/tags';
-import { startTally, summarize, type Tally } from './summary';
-import {
-  budgetOf, canAfford, EDU, EDU_NAMES, econOf, estimateIncome, sectorNeed, econStats, householdCash, initPerson, JOBS, jobTitle, sellHome, TENURE, townEconomy, townRent, working,
-  type EconStats,
-} from './economy';
+import { money, startTally, summarize, type Tally } from './summary';
+import { dynasties, newEconHistory, societyYear, type EconHistory } from './society';
+import { addUnits, homeValue, newMarket, PHASE_NAMES, sharesValue, type Market } from './market';
+import { businessesIn, type Business } from './business';
+import { AREA_NAMES, govKey, type Gov } from './gov';
+import { rollTraits, traitList, TRAIT } from './traits';
+import { friendsOf, MET_TEXT } from './social';
+import { HEALTH } from './health';
+import { rulesText } from './rules';
+import type { BizInfo, PersonLife } from '../shared/messages';
+import { budgetOf, canAfford, econOf, type EconStats, econStats, EDU, EDU_NAMES, estimateIncome, householdCash, initPerson, JOBS, jobTitle, netWorth, sectorNeed, sellHome, TENURE, townEconomy, townRent, working } from './economy';
 
 type Post = (msg: AnyMsg, transfer?: Transferable[]) => void;
 
@@ -212,6 +218,21 @@ export class Sim {
   skipTotal = 0;
   /** Counts what happens during a year skip, for the summary at the end. */
   tally: Tally | null = null;
+  /** The world economy, businesses, town governments, yearly figures, life expectancy by income. */
+  market: Market = newMarket();
+  businesses = new Map<number, Business>();
+  nextBizId = 1;
+  /** Businesses by town cell and sector; by building. */
+  bizIndex = new Map<number, Business[]>();
+  bizByBuilding = new Map<number, number>();
+  govs = new Map<string, Gov>();
+  econHistory: EconHistory = newEconHistory();
+  lifeByIncome = new Float64Array(10);
+  /** Everyone 14 and over by region (rebuilt with the list of singles): for friends, owners, victims, candidates. */
+  private locals = new Map<number, Person[]>();
+  localsIn(regionId: number): Person[] | undefined {
+    return this.locals.get(regionId);
+  }
 
   constructor(public post: Post, seed = CONFIG.seed) {
     this.seed = seed;
@@ -261,6 +282,7 @@ export class Sim {
     const r = this.regions.get(regionId);
     if (r) r.everPopulated = true;
     if (s.flags && s.flags & FLAG.FAVORITE) this.favs.add(id);
+    rollTraits(this, p, s.mother ? this.persons.get(s.mother) : undefined, s.father ? this.persons.get(s.father) : undefined);
     initPerson(this, p, p.ageYears(this.clock.day));
     this.refreshAwake(p);
     return p;
@@ -289,7 +311,7 @@ export class Sim {
 
   /** Put a person on (or take them off) the moving map, according to where they are. */
   refreshAwake(p: Person) {
-    const want = p.slot >= 0 && (p.state === 'MIGRATING' ? p.path != null : this.regionDetail(p.regionId));
+    const want = p.slot >= 0 && p.prisonUntil <= this.clock.day && (p.state === 'MIGRATING' ? p.path != null : this.regionDetail(p.regionId));
     if (want) {
       if (p.aslot < 0) {
         p.aslot = this.awake.length;
@@ -826,7 +848,9 @@ export class Sim {
       schoolCap += b.schoolCap;
     }
     r.roads = payload.roads;
-    r.homeCap = homeCap;
+    // Homes built here since the world began: new flats in its residential buildings.
+    if (r.built > 0) addUnits(this, r, r.built, r.id);
+    r.homeCap = homeCap + r.built;
     r.jobCap = jobCap;
     r.schoolCap = schoolCap;
     r.capKnown = true;
@@ -1243,6 +1267,8 @@ export class Sim {
       r.employed = 0;
     }
     const S = singles ? new Map<number, Person[]>() : null;
+    const Lo = singles ? new Map<number, Person[]>() : null;
+    let loId = NaN, loL: Person[] | undefined;
     const st = [0, 0, 0, 0, 0];
     let ageSum = 0, adults = 0, employed = 0, migrating = 0;
     let lastId = NaN, lastR: Region | undefined;
@@ -1277,11 +1303,20 @@ export class Sim {
         if (!l) S.set(p.regionId, (l = []));
         l.push(p);
       }
+      if (Lo && age >= 14) {
+        if (p.regionId !== loId) {
+          loId = p.regionId;
+          loL = Lo.get(loId);
+          if (!loL) Lo.set(loId, (loL = []));
+        }
+        loL!.push(p);
+      }
     }
     if (S) {
       this.singles = S;
       this.singlesStale = false;
     }
+    if (Lo) this.locals = Lo;
     const countries = new Set<number>(), towns = new Set<string>();
     for (const r of this.regions.all()) {
       if (r.residents <= 0) continue;
@@ -1342,6 +1377,7 @@ export class Sim {
     this.worldHistory.push({ year: this.clock.simYear - 1, pop: world });
     // Very long histories keep their whole span, the distant past at a coarser grain.
     if (this.worldHistory.length > 4000) this.worldHistory = this.worldHistory.filter((_, i) => i >= 2000 || i % 2 === 0);
+    societyYear(this);
   }
 
   // =====================================================================
@@ -1877,9 +1913,11 @@ export class Sim {
       if (!t) return 'Moving';
       if (!hh || hh.arriveAt == null) return `${p.path ? 'Driving' : 'Moving'} to ${this.where(t.id)}`;
       const tp = transitPos(this, hh);
-      const how = tp.how === 1 ? 'Flying' : tp.how === 2 ? (tp.done < 0.5 ? 'At the airport, flying' : 'Landed, on the way') : 'Driving';
+      const how = tp.how === 1 ? 'Flying' : tp.how === 2 ? `At ${tp.at ?? 'the airport'}, on the way` : tp.how === 3 ? 'At sea' : tp.how === 4 ? 'On the train' : 'Driving';
       return `${how} to ${this.where(t.id)}`;
     }
+    if (p.prisonUntil > this.clock.day) return 'In prison';
+    if (p.sickUntil > this.clock.day) return 'In hospital';
     let state: string = p.state, b = p.at;
     if (p.aslot < 0) {
       const c = this.clock;
@@ -2005,7 +2043,27 @@ export class Sim {
         const at = e.arg >>> 3;
         text = `Left ${at ? reg.strings[at] : 'college'} without finishing`;
       } else if (e.kind === EV.PROMOTED) text = `Promoted to ${reg.strings[e.arg].toLowerCase()}`;
-      else if (e.kind === EV.LAID_OFF) text = 'Lost their job';
+      else if (e.kind === EV.LAID_OFF) text = e.arg ? `Lost their job (${reg.strings[e.arg]})` : 'Lost their job';
+      else if (e.kind === EV.FOUNDED) text = `Opened ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.BANKRUPT) text = `${reg.strings[e.arg]} went bust`;
+      else if (e.kind === EV.TOOK_OVER) text = `Took over the family business, ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.BOUGHT_BIZ) text = `Bought ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.ELECTED) text = `Elected mayor of ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.LOST_VOTE) text = `Ran for mayor of ${reg.strings[e.arg]} and lost`;
+      else if (e.kind === EV.ILL) text = `Fell ill: ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.DISABLED) text = 'Left with a disability';
+      else if (e.kind === EV.CRIME) text = `Committed ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.CONVICTED) text = `Convicted of ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.PRISON) text = `Sent to prison: ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.RELEASED) text = 'Released from prison';
+      else if (e.kind === EV.VICTIM) text = `Victim of ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.MET) {
+        text = `Met their partner ${MET_TEXT[e.arg] ?? ''}`;
+        refs = undefined;
+      } else if (e.kind === EV.FEUD && reg.known(e.arg)) {
+        text = 'Fought the other heirs over the estate of';
+        refs = [this.ref(e.arg)];
+      }
       else if (e.kind === EV.EVICTED) text = `Evicted${where(e.arg) ? ` in ${where(e.arg)}` : ''}`;
       else if (e.kind === EV.BOUGHT_HOME) text = `Bought a home for $${(e.arg * 1000).toLocaleString('en-US')}`;
       else if (e.kind === EV.PAID_OFF) text = 'Paid off the mortgage';
@@ -2148,7 +2206,7 @@ export class Sim {
     if (hh) info.household = [...hh.members].filter((m) => m !== id).map((m) => this.ref(m));
     if (movedDay !== born) {
       const code = movedWhy & 7, about = movedWhy >>> 3;
-      const s: (string | PersonRef)[] = [`Since ${this.clock.startYear + Math.floor(movedDay / YEAR_DAYS)}`];
+      const s: (string | PersonRef)[] = [`Since ${this.clock.yearOfDay(movedDay)}`];
       if (code) {
         s.push(` · moved here ${whyText(code)}`);
         if ((code === WHY.FAMILY || code === WHY.WITH) && about && reg.known(about)) s.push(' ', this.ref(about));
@@ -2162,6 +2220,7 @@ export class Sim {
     else if (p.lifeStage === 'RETIRED') info.income = earns(partner) ? "Pension and partner's wage" : 'Pension';
     else if (p.lifeStage === 'STUDENT') info.income = 'Supported by family';
     info.money = this.moneyOf(p, hh);
+    info.life = this.lifeOf(p, hh);
     if (p.state !== 'MIGRATING') {
       const s = this.schedule(p);
       info.day = s.day;
@@ -2210,6 +2269,8 @@ export class Sim {
     else if (p.study) status = 'Studying';
     else if (p.lifeStage === 'RETIRED') status = 'Retired';
     else if (work) status = 'Working';
+    else if (p.prisonUntil > today) status = 'In prison';
+    else if (p.health & 2) status = 'Unable to work';
     else status = p.unemployedMonths > 0 ? `Looking for work · ${p.unemployedMonths} mo` : 'Looking for work';
     const studying = p.study
       ? `${EDU_NAMES[p.study]} · ${p.studyAt ? this.reg.strings[p.studyAt] : 'college'} · ${Math.max(0, Math.ceil((p.studyEnd - today) / YEAR_DAYS))} ${Math.ceil((p.studyEnd - today) / YEAR_DAYS) === 1 ? 'year' : 'years'} left`
@@ -2242,7 +2303,7 @@ export class Sim {
         housing: b.housing, food: b.food, transport: b.transport, tuition: b.tuition, other: b.other, loans: b.loans, spend: b.spend,
         savings: householdCash(this, hh),
         tenure: hh.regionId == null ? 'No home' : hh.tenure === TENURE.RENT ? 'Rents' : hh.tenure === TENURE.MORTGAGE ? 'Owns, with a mortgage' : 'Owns outright',
-        homeValue: hh.tenure !== TENURE.RENT ? hh.price : b.rent * 12 * 17,
+        homeValue: hh.tenure !== TENURE.RENT ? homeValue(this, hh) : b.rent * 12 * 17,
         mortgage: hh.mortgage,
         rent: b.rent,
         fed: hh.fed,
@@ -2250,6 +2311,57 @@ export class Sim {
       };
     }
     void e;
+    return out;
+  }
+
+  /** A business for the panels. */
+  bizInfo(b: Business): BizInfo {
+    return {
+      id: b.id, name: b.name, sector: SECTOR_NAMES[b.sector] ?? '',
+      owner: b.owner ? this.ref(b.owner) : null, founder: b.founder ? this.ref(b.founder) : null,
+      founded: this.clock.yearOfDay(b.founded), gen: b.gen,
+      staff: b.staff, revenue: b.revenue, profit: b.profit, drawn: b.drawn, cash: b.cash, building: b.building,
+      town: this.where(b.region),
+    };
+  }
+
+  /** Character, friends, health, the law, business, property and office. */
+  private lifeOf(p: Person, hh: Household | undefined): PersonLife {
+    const today = this.clock.day;
+    const health: string[] = [];
+    if (p.sickUntil > today) health.push('In hospital');
+    if (p.health & HEALTH.CHRONIC) health.push('Long-term condition');
+    if (p.health & HEALTH.DISABLED) health.push('Disability');
+    const out: PersonLife = {
+      traits: traitList(p),
+      friends: friendsOf(this, p).map((f) => ({ ref: this.ref(f.q.id), how: MET_TEXT[f.how] })),
+      health,
+      record: p.record,
+      shares: sharesValue(this, p),
+      worth: netWorth(this, p, hh),
+    };
+    if (p.prisonUntil > today) out.prison = `In prison until ${this.dateOf(p.prisonUntil)}`;
+    const bid = p.owns || p.biz;
+    const b = bid ? this.businesses.get(bid) : undefined;
+    if (b) out.business = this.bizInfo(b);
+    else if (working(p) && p.occ >= 0 && !p.biz) {
+      const s = JOBS[p.occ][1];
+      if (s === SECTOR.GOVERNMENT || s === SECTOR.SCHOOL || s === SECTOR.UNIVERSITY || s === SECTOR.HEALTH) out.employer = s === SECTOR.GOVERNMENT ? 'The government' : 'Public sector';
+    }
+    if (hh?.landlord && hh.tenure === TENURE.RENT) out.landlord = this.ref(hh.landlord);
+    if (p.homes) {
+      const lr = this.regions.get(p.homesAt);
+      out.homesLet = { n: p.homes, town: lr ? this.label(lr) : '', value: p.homes * townRent(this, lr, 2) * 12 * 17 };
+    }
+    if (this.reg.lastEvent(p.id, EV.ELECTED) > 0) for (const g of this.govs.values()) if (g.mayor === p.id) {
+      out.mayor = `Mayor of ${g.town} since ${this.clock.yearOfDay(g.since)}`;
+      break;
+    }
+    if (p.origin >= 0) out.origin = ['Grew up poor', 'Grew up with little', 'Grew up middle class', 'Grew up comfortable', 'Grew up rich'][p.origin];
+    if (p.state === 'MIGRATING' && hh?.arriveAt != null) {
+      const tp = transitPos(this, hh);
+      out.travel = hh.plan ? hh.plan.text + (tp.at ? ` · now at ${tp.at}` : '') : undefined;
+    }
     return out;
   }
 
@@ -2497,11 +2609,74 @@ export class Sim {
       girls: girls.map(([name, count]) => ({ name, count })),
       pyramid,
       // Every year so far, and today.
-      history: this.worldHistory.length && this.worldHistory[this.worldHistory.length - 1].year >= this.clock.simYear ? this.worldHistory : [...this.worldHistory, { year: this.clock.simYear, pop: c.n }],
+      history: (this.worldHistory.length && this.worldHistory[this.worldHistory.length - 1].year >= this.clock.simYear ? this.worldHistory : [...this.worldHistory, { year: this.clock.simYear, pop: c.n }]).map((h) => ({ year: this.clock.calYear(h.year), pop: h.pop })),
       chronicle: chron.map((e) => ({ date: this.dateOf(e.day), parts: this.resolve(e.parts), fav: e.fav, big: !!e.big })),
       favs: this.favSummary(),
       econ: this.econSummary(econStats(this, this.alive)),
+      ...this.worldEconomy(records),
     };
+  }
+
+  /** The world economy, richest families, big businesses and the records money makes. */
+  private worldEconomy(records: WorldStatsMsg['records']) {
+    const m = this.market;
+    const L = this.lifeByIncome;
+    const today = this.clock.day;
+    let prisoners = 0, landlords = 0;
+    let rags: Person | null = null, ragsW = -Infinity, richest: Person | null = null, richW = -Infinity;
+    for (const p of this.alive) {
+      if (p.prisonUntil > today) prisoners++;
+      if (p.homes) landlords++;
+      if (p.lifeStage !== 'ADULT' && p.lifeStage !== 'RETIRED') continue;
+      if (p.origin === 0 || p.origin === 1 || p.cash > ragsW || p.cash > richW) {
+        const w = netWorth(this, p);
+        if (w > richW) (richW = w), (richest = p);
+        if (p.origin === 0 && w > ragsW) (ragsW = w), (rags = p);
+      }
+    }
+    const biz = [...this.businesses.values()].filter((b) => !b.closed);
+    const big = biz.slice().sort((a, b) => b.staff - a.staff).slice(0, 10);
+    let oldestFam: Business | null = null, longest: Gov | null = null;
+    for (const b of biz) if (b.gen > 1 && (!oldestFam || b.founded < oldestFam.founded)) oldestFam = b;
+    for (const g of this.govs.values()) if (g.mayor && (!longest || g.since < longest.since)) longest = g;
+    if (richest) records.push({ label: 'Richest person', ref: this.ref(richest.id), value: money(richW) });
+    if (rags && ragsW > 0) records.push({ label: 'Rags to riches', ref: this.ref(rags.id), value: `Grew up poor, worth ${money(ragsW)}` });
+    if (big[0]) records.push({ label: 'Biggest business', ref: big[0].owner ? this.ref(big[0].owner) : undefined, value: `${big[0].name} · ${big[0].staff.toLocaleString('en-US')} staff` });
+    if (oldestFam) records.push({ label: 'Oldest family business', ref: oldestFam.owner ? this.ref(oldestFam.owner) : undefined, value: `${oldestFam.name} · since ${this.clock.yearOfDay(oldestFam.founded)}, generation ${oldestFam.gen}` });
+    if (longest) records.push({ label: 'Longest-serving mayor', ref: this.ref(longest.mayor), value: `${longest.town} since ${this.clock.yearOfDay(longest.since)}` });
+    const dyn = this.dynCache && performance.now() - this.dynCache.at < 10000 ? this.dynCache.list : dynasties(this, 12);
+    this.dynCache = { at: performance.now(), list: dyn };
+    return {
+      market: { phase: PHASE_NAMES[m.phase], growth: m.growth, inflation: m.inflation, cpi: m.cpi, stock: m.stock, stockRet: m.stockRet, reforms: m.reforms, phaseYears: m.phaseYears },
+      econHist: { ...this.econHistory, y: this.econHistory.y.map((y) => this.clock.calYear(y)) } as unknown as WorldStatsMsg['econHist'],
+      lifeByIncome: Array.from({ length: 5 }, (_, i) => (L[i + 5] >= 5 ? L[i] / L[i + 5] : 0)),
+      dynasties: dyn.map((f) => ({ name: f.name, country: this.gaz?.countryName(f.country) ?? '', worth: f.worth, n: f.n, top: this.ref(f.top.id) })),
+      businesses: biz.length,
+      bigBusinesses: big.map((b) => this.bizInfo(b)),
+      prisoners,
+      landlords,
+    };
+  }
+  private dynCache: { at: number; list: ReturnType<typeof dynasties> } | null = null;
+
+  /** A town's government, biggest businesses and history. */
+  private townExtras(first: Region, set: Set<number>) {
+    const g = this.govs.get(govKey(this, first));
+    const all = businessesIn(this, set, 100000);
+    const out: Partial<PlaceStatsMsg> = { businesses: all.slice(0, 40).map((b) => this.bizInfo(b)), nBusinesses: all.length };
+    if (g) {
+      out.gov = {
+        mayor: g.mayor ? this.ref(g.mayor) : null,
+        since: this.clock.yearOfDay(g.since),
+        terms: g.terms,
+        next: this.clock.yearOfDay(g.next),
+        tax: g.tax, areas: AREA_NAMES, spend: g.spend, q: g.q,
+        treasury: g.treasury, revenue: g.revenue, crimes: g.crimesLast,
+        past: g.past.slice(-8).reverse().map((id) => this.ref(id)),
+      };
+      out.hist = { ...g.hist, y: g.hist.y.map((y) => this.clock.calYear(y)) } as unknown as PlaceStatsMsg['hist'];
+    }
+    return out;
   }
 
   /** Economy figures for the UI, people as references; for a town, its prices and services. */
@@ -2514,7 +2689,7 @@ export class Sim {
     };
     if (place) {
       const ec = econOf(this, place);
-      out.place = { foodPrice: place.foodPrice, foodSupply: place.foodSupply, healthCare: place.healthCare, rent: townRent(this, place, 3), wageLevel: ec.wage };
+      out.place = { foodPrice: place.foodPrice, foodSupply: place.foodSupply, healthCare: place.healthCare, rent: townRent(this, place, 3), wageLevel: ec.wage, priceIndex: place.priceIndex };
     }
     return out;
   }
@@ -2634,7 +2809,8 @@ export class Sim {
     let oldest: Person | null = null, mostKids: Person | null = null, mostDesc: Person | null = null;
     const members: Person[] = [];
     for (const p of this.alive) {
-      if ((set && !set.has(p.regionId)) || p.state === 'MIGRATING' || (pred && !pred(p.id, p))) continue;
+      // A town counts the people living there; a group counts everyone in it, travellers too.
+      if ((set && !set.has(p.regionId)) || (p.state === 'MIGRATING' && kind !== 'group') || (pred && !pred(p.id, p))) continue;
       living++;
       members.push(p);
       if (kind === 'group') inGroup.set(p.regionId, (inGroup.get(p.regionId) ?? 0) + 1);
@@ -2755,8 +2931,8 @@ export class Sim {
       for (let i = 0; i < h.length; i++) sum[off + i] += h[i];
     }
     const y0 = this.clock.simYear - histLen;
-    const history = [...sum].map((pop, i) => ({ year: y0 + i, pop }));
-    if (kind !== 'group') history.push({ year: this.clock.simYear, pop: living });
+    const history = [...sum].map((pop, i) => ({ year: this.clock.calYear(y0 + i), pop }));
+    if (kind !== 'group') history.push({ year: this.clock.calYear(this.clock.simYear), pop: living });
     // Moves in and out, by town (this year and last).
     const cameFrom = new Map<string, { name: string; count: number; id: number }>();
     const leftFor = new Map<string, { name: string; count: number; id: number }>();
@@ -2853,6 +3029,8 @@ export class Sim {
       records,
       favorites,
       econ: this.econSummary(econStats(this, members), kind === 'town' ? first : undefined),
+      ...(kind === 'town' && first && set ? this.townExtras(first, set) : {}),
+      ...(kind === 'country' && ci >= 0 && this.gaz ? { rules: rulesText(econOf(this, first).rules, (v) => money(v * this.market.wageIdx)) } : {}),
     };
   }
 
@@ -2975,14 +3153,51 @@ export class Sim {
         case 'poor': {
           // Top and bottom tenth of grown-ups by net worth.
           const w: number[] = [];
-          for (const p of this.alive) if (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') w.push(p.cash - p.loan);
+          const worth = new Map<number, number>();
+          for (const p of this.alive) if (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') {
+            const v = netWorth(this, p);
+            w.push(v);
+            worth.set(p.id, v);
+          }
           const sorted = Float64Array.from(w).sort();
           const cut = sorted.length ? sorted[Math.floor(sorted.length * (k === 'rich' ? 0.9 : 0.1))] : 0;
           words.push(k === 'rich' ? 'Richest tenth' : 'Poorest tenth');
-          preds.push((_, p) => !!p && (p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED') && (k === 'rich' ? p.cash - p.loan >= cut : p.cash - p.loan <= cut));
+          preds.push((id, p) => !!p && worth.has(id) && (k === 'rich' ? worth.get(id)! >= cut : worth.get(id)! <= cut));
           break;
         }
         case 'favs': words.push('Favorites'); preds.push((id) => reg.has(id, FLAG.FAVORITE)); break;
+        case 'prison': words.push('In prison'); preds.push((_, p) => !!p && p.prisonUntil > today); break;
+        case 'record': words.push('With a criminal record'); preds.push((_, p) => !!p && p.record > 0); break;
+        case 'bizowners': words.push('Business owners'); preds.push((_, p) => !!p && p.owns > 0); break;
+        case 'landlords': words.push('Landlords'); preds.push((_, p) => !!p && p.homes > 0); break;
+        case 'investors': words.push('Own shares'); preds.push((_, p) => !!p && p.shares > 0); break;
+        case 'disabled': words.push('With a disability'); preds.push((_, p) => !!p && (p.health & HEALTH.DISABLED) !== 0); break;
+        case 'ill': words.push('Long-term condition'); preds.push((_, p) => !!p && (p.health & HEALTH.CHRONIC) !== 0); break;
+        case 'mayors': {
+          words.push('Mayors');
+          const ids = new Set<number>();
+          for (const g of this.govs.values()) if (g.mayor) ids.add(g.mayor);
+          preds.push((id) => ids.has(id));
+          break;
+        }
+        case 'trait': {
+          const bit = +a;
+          const nm = traitList({ traits: bit } as Person)[0] ?? '';
+          words.push(nm);
+          preds.push((_, p) => !!p && (p.traits & bit) !== 0);
+          break;
+        }
+        case 'origin': {
+          words.push(['Grew up poor', 'Grew up with little', 'Grew up middle class', 'Grew up comfortable', 'Grew up rich'][+a] ?? '');
+          preds.push((_, p) => !!p && p.origin === +a);
+          break;
+        }
+        case 'biz': {
+          const bz = this.businesses.get(+a);
+          words.push(bz ? `Working at ${bz.name}` : 'A business');
+          preds.push((_, p) => !!p && p.biz === +a);
+          break;
+        }
         case 'surname': {
           const x = decodeURIComponent(a), n = sid(x);
           words.push(`The ${x} family`);
@@ -3262,6 +3477,11 @@ export class Sim {
       students: b.students.size,
       region: this.where(b.regionId),
       pos: b.pos,
+      biz: (() => {
+        const id = this.bizByBuilding.get(b.id);
+        const z = id ? this.businesses.get(id) : undefined;
+        return z ? this.bizInfo(z) : undefined;
+      })(),
     };
   }
 
@@ -3278,7 +3498,7 @@ export class Sim {
         homeCap: r.homeCap, jobCap: r.jobCap, schoolCap: r.schoolCap, capKnown: r.capKnown, est: r.est,
         placeName: r.placeName, placePop: r.placePop, placeLng: r.placeLng, placeLat: r.placeLat,
         stats: r.stats, lastYear: r.lastYear, popHistory: r.popHistory, popLastYear: r.popLastYear,
-        everPopulated: r.everPopulated, milestone: r.milestone,
+        everPopulated: r.everPopulated, milestone: r.milestone, priceIndex: r.priceIndex, built: r.built,
       });
     }
     // Living people, column by column.
@@ -3295,6 +3515,10 @@ export class Sim {
       talent: new Float32Array(n), edu: new Uint8Array(n), study: new Uint8Array(n), studyEnd: new Int32Array(n), studyAt: new Int32Array(n),
       occ: new Int16Array(n), wage: new Float32Array(n), peak: new Float32Array(n), cash: new Float64Array(n), loan: new Float32Array(n),
       exp: new Float32Array(n), raiseDay: new Int32Array(n), ebits: new Uint8Array(n), hungry: new Uint16Array(n), lastIncome: new Float32Array(n),
+      // Character, friends, health, the law, business, property.
+      traits: new Uint16Array(n), f0: new Int32Array(n), f1: new Int32Array(n), f2: new Int32Array(n), f3: new Int32Array(n), fk: new Uint8Array(n),
+      health: new Uint8Array(n), sickUntil: new Int32Array(n), prisonUntil: new Int32Array(n), record: new Uint8Array(n),
+      biz: new Int32Array(n), owns: new Int32Array(n), shares: new Float64Array(n), homes: new Uint16Array(n), homesAt: new Int32Array(n), origin: new Int8Array(n),
     };
     const used = new Set<number>();
     for (let i = 0; i < n; i++) {
@@ -3329,6 +3553,22 @@ export class Sim {
       people.ebits[i] = p.ebits;
       people.hungry[i] = Math.min(65535, Math.round(p.hungry));
       people.lastIncome[i] = p.lastIncome;
+      people.traits[i] = p.traits;
+      people.f0[i] = p.f0;
+      people.f1[i] = p.f1;
+      people.f2[i] = p.f2;
+      people.f3[i] = p.f3;
+      people.fk[i] = p.fk;
+      people.health[i] = p.health;
+      people.sickUntil[i] = p.sickUntil;
+      people.prisonUntil[i] = p.prisonUntil;
+      people.record[i] = Math.min(255, p.record);
+      people.biz[i] = p.biz;
+      people.owns[i] = p.owns;
+      people.shares[i] = p.shares;
+      people.homes[i] = Math.min(65535, p.homes);
+      people.homesAt[i] = p.homesAt;
+      people.origin[i] = p.origin;
       for (const b of [p.homeId, p.workId, p.schoolId]) if (b != null) used.add(b);
     }
     const H = [...this.households.values()].filter((h) => h.members.size);
@@ -3338,6 +3578,7 @@ export class Sim {
       migrating: new Uint8Array(m), target: new Int32Array(m),
       depart: new Float64Array(m), arrive: new Float64Array(m), fromLng: new Float64Array(m), fromLat: new Float64Array(m), why: new Uint8Array(m),
       tenure: new Uint8Array(m), price: new Float64Array(m), mortgage: new Float64Array(m), lastBudget: new Int32Array(m), arrears: new Float32Array(m), fed: new Float32Array(m),
+      landlord: new Int32Array(m), buyIdx: new Float64Array(m), mode: new Uint8Array(m),
     };
     H.forEach((h, i) => {
       hhs.id[i] = h.id;
@@ -3370,6 +3611,9 @@ export class Sim {
       hhs.lastBudget[i] = h.lastBudget;
       hhs.arrears[i] = h.arrears;
       hhs.fed[i] = h.fed;
+      hhs.landlord[i] = h.landlord;
+      hhs.buyIdx[i] = h.buyIdx;
+      hhs.mode[i] = h.mode;
     });
     // What's remembered of every building someone uses: from memory, or from the loaded buildings.
     const ghosts: { id: number; x: number; y: number; r: number; label: string }[] = [];
@@ -3416,6 +3660,14 @@ export class Sim {
       households: hhs,
       ghosts,
       flows: [...this.flows.values()],
+      society: {
+        market: this.market,
+        businesses: [...this.businesses.values()].filter((b) => !b.closed),
+        nextBizId: this.nextBizId,
+        govs: [...this.govs.values()].map((g) => ({ ...g, region: g.region })),
+        econHistory: this.econHistory,
+        lifeByIncome: Array.from(this.lifeByIncome),
+      },
     };
   }
 
@@ -3474,13 +3726,34 @@ export class Sim {
       r.popLastYear = x.popLastYear;
       r.everPopulated = x.everPopulated;
       r.milestone = x.milestone ?? 0;
+      r.priceIndex = x.priceIndex ?? 1;
+      r.built = x.built ?? 0;
       r.detail = false;
       r.lastWanted = performance.now();
       this.regions.touchCapacity(r);
     }
     this.regions.activeChanged();
+    const so = s.society;
+    if (so) {
+      this.market = { ...newMarket(), ...so.market };
+      this.nextBizId = so.nextBizId ?? 1;
+      for (const b of so.businesses ?? []) {
+        this.businesses.set(b.id, b);
+        const k = b.region * 16 + b.sector;
+        let l = this.bizIndex.get(k);
+        if (!l) this.bizIndex.set(k, (l = []));
+        l.push(b);
+        if (b.building != null) this.bizByBuilding.set(b.building, b.id);
+      }
+      for (const g of so.govs ?? []) this.govs.set(g.key, g);
+      if (so.econHistory) this.econHistory = { ...newEconHistory(), ...so.econHistory };
+      if (so.lifeByIncome) this.lifeByIncome.set(so.lifeByIncome);
+    }
     if ((s.version ?? 1) >= 2) this.loadPeople(s);
     else this.loadLegacy(s);
+    // A world from before character, friends and markets: everyone gets a character, the
+    // established some shares; businesses, governments and the rest start at the next year's turn.
+    if (!so) this.giveSociety();
     for (const f of s.flows ?? []) this.flows.set(`${f.from}>${f.to}`, f);
     // Trips carry on off the map (one that was being driven on the map, too: its route isn't kept,
     // but its timing is); only a trip from a save that never kept either finishes now.
@@ -3540,6 +3813,11 @@ export class Sim {
         hh.arrears = H.arrears[i];
         hh.fed = H.fed[i];
       } else hh.lastBudget = this.clock.day;
+      if (H.landlord) {
+        hh.landlord = H.landlord[i];
+        hh.buyIdx = H.buyIdx[i] || 1;
+        hh.mode = H.mode[i];
+      }
       this.households.set(hh.id, hh);
       if (hh.regionId != null) this.regions.getOrCreate(hh.regionId).occHomes++;
     }
@@ -3585,6 +3863,24 @@ export class Sim {
         p.lastIncome = P.lastIncome[i];
         p.econInit = true;
       }
+      if (P.traits) {
+        p.traits = P.traits[i];
+        p.f0 = P.f0[i];
+        p.f1 = P.f1[i];
+        p.f2 = P.f2[i];
+        p.f3 = P.f3[i];
+        p.fk = P.fk[i];
+        p.health = P.health[i];
+        p.sickUntil = P.sickUntil[i];
+        p.prisonUntil = P.prisonUntil[i];
+        p.record = P.record[i];
+        p.biz = P.biz[i];
+        p.owns = P.owns[i];
+        p.shares = P.shares[i];
+        p.homes = P.homes[i];
+        p.homesAt = P.homesAt[i];
+        p.origin = P.origin[i];
+      }
       p.slot = this.alive.length;
       this.alive.push(p);
       this.persons.set(id, p);
@@ -3595,6 +3891,22 @@ export class Sim {
     for (const [id, hh] of this.households) if (!hh.members.size) {
       if (hh.regionId != null) this.regions.getOrCreate(hh.regionId).occHomes--;
       this.households.delete(id);
+    }
+  }
+
+  /** People from a world before character: traits (children after their parents), and shares for the established. */
+  giveSociety() {
+    const order = [...this.alive].sort((a, b) => a.birthDay - b.birthDay);
+    const today = this.clock.day;
+    for (const p of order) {
+      if (p.traits) continue;
+      rollTraits(this, p, this.persons.get(this.reg.mother[p.id]), this.persons.get(this.reg.father[p.id]));
+      const age = p.ageYears(today);
+      if (age >= 30 && p.cash > 0) {
+        const put = p.cash * ((p.traits & TRAIT.FRUGAL ? 0.5 : 0.3) * (age >= 50 ? 1.2 : 1));
+        p.cash -= put;
+        p.shares += put / this.market.stock;
+      }
     }
   }
 
@@ -3755,6 +4067,16 @@ export class Sim {
     this.pendingSpawns.clear();
     this.singlesStale = true;
     this.cen = { n: 0, stages: [0, 0, 0, 0, 0], ageSum: 0, adults: 0, employed: 0, migrating: 0, countries: 0, towns: 0, at: 0 };
+    this.market = newMarket();
+    this.businesses.clear();
+    this.nextBizId = 1;
+    this.bizIndex.clear();
+    this.bizByBuilding.clear();
+    this.govs.clear();
+    this.econHistory = newEconHistory();
+    this.lifeByIncome.fill(0);
+    this.locals = new Map();
+    this.dynCache = null;
   }
 
   /** A new empty world whose start region is pinned. */

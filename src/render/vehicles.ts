@@ -1,7 +1,7 @@
 /**
- * Car and plane silhouettes for deck.gl's IconLayer, drawn once onto a canvas. Both point north;
- * the layers turn them to the heading. The car is a mask (tinted like the person driving); the
- * plane keeps its own colours. The jet's outline is FlightX's: drawn from its right half, mirrored.
+ * Car, plane, ship and train silhouettes for deck.gl's IconLayer, drawn once onto a canvas. All
+ * point north; the layers turn them to the heading. The car is a mask (tinted like the person
+ * driving); the others keep their own colours. The jet is drawn from its right half, mirrored.
  */
 const CELL = 64;
 
@@ -36,7 +36,7 @@ let atlas: string | null = null;
 export function vehicleAtlas() {
   if (!atlas) {
     const cv = document.createElement('canvas');
-    cv.width = CELL * 3;
+    cv.width = CELL * 5;
     cv.height = CELL;
     const c = cv.getContext('2d')!;
     // Car, seen from above: body, then windscreen and rear window let some of the map through.
@@ -70,6 +70,48 @@ export function vehicleAtlas() {
     c.fillRect(42.2, 24.8, 3.6, 6.4);
     c.fillRect(18.2, 24.8, 3.6, 6.4);
     c.restore();
+    // Ship: a white hull, bow up, with containers stacked on deck and the bridge at the stern.
+    c.save();
+    c.translate(CELL * 3, 0);
+    c.beginPath();
+    c.moveTo(32, 2);
+    c.quadraticCurveTo(43, 10, 43, 20);
+    c.lineTo(43, 58);
+    c.quadraticCurveTo(43, 62, 39, 62);
+    c.lineTo(25, 62);
+    c.quadraticCurveTo(21, 62, 21, 58);
+    c.lineTo(21, 20);
+    c.quadraticCurveTo(21, 10, 32, 2);
+    c.closePath();
+    c.fillStyle = '#eef3fb';
+    c.strokeStyle = 'rgba(8, 11, 18, 0.9)';
+    c.lineWidth = 3;
+    c.lineJoin = 'round';
+    c.stroke();
+    c.fill();
+    const boxes = ['#e8833a', '#2f9bb5', '#c9473f', '#3f7d4e', '#e8833a', '#2f9bb5'];
+    boxes.forEach((col, i) => {
+      c.fillStyle = col;
+      c.fillRect(24.5, 15 + i * 5.6, 15, 4.6);
+    });
+    c.fillStyle = '#26324a';
+    c.fillRect(24, 50, 16, 7);
+    c.restore();
+    // Train: a long yellow unit, nose up, the carriages' joins and the cab's windscreen dark.
+    c.save();
+    c.translate(CELL * 4, 0);
+    c.fillStyle = 'rgba(8, 11, 18, 0.9)';
+    roundRect(c, 23.5, 0.5, 17, 63, 7);
+    c.fill();
+    c.fillStyle = '#ffd34d';
+    roundRect(c, 25.5, 2.5, 13, 59, 5.5);
+    c.fill();
+    c.fillStyle = 'rgba(8, 11, 18, 0.85)';
+    roundRect(c, 27.5, 5, 9, 5, 2);
+    c.fill();
+    c.fillRect(25.5, 25, 13, 1.6);
+    c.fillRect(25.5, 43, 13, 1.6);
+    c.restore();
     atlas = cv.toDataURL();
   }
   return {
@@ -78,6 +120,8 @@ export function vehicleAtlas() {
       car: { x: 0, y: 0, width: CELL, height: CELL, mask: true },
       plane: { x: CELL, y: 0, width: CELL, height: CELL, mask: false },
       carOutline: { x: CELL * 2, y: 0, width: CELL, height: CELL, mask: false },
+      ship: { x: CELL * 3, y: 0, width: CELL, height: CELL, mask: false },
+      train: { x: CELL * 4, y: 0, width: CELL, height: CELL, mask: false },
     },
   };
 }

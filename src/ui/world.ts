@@ -2,7 +2,7 @@
  * The world panel: the big picture, places, favourites, records, names, and the chronicle of it
  * all; and the full view of any one town or country.
  */
-import type { EconSummary, PlaceStatsMsg, WorldStatsMsg } from '../shared/messages';
+import type { BizInfo, EconSummary, GovInfo, PlaceStatsMsg, Series, WorldStatsMsg } from '../shared/messages';
 import { fmt, STAGE_COLORS } from '../render/layers';
 import { chip, esc, parts, usd } from './people';
 
@@ -11,6 +11,7 @@ export interface WorldActions {
   requestPlace(kind: PlaceKind, id: number, q: string, limit: number, sort: string, group: string): void;
   selectPerson(id: number): void;
   selectRegion(id: number): void;
+  selectBuilding(id: number): void;
   flyTo(pos: [number, number]): void;
   searchPeople(q: string): void;
 }
@@ -40,29 +41,104 @@ function ticks(max: number, n = 4): number[] {
   return out;
 }
 
-function popChart(h: { year: number; pop: number }[]): string {
-  if (h.length === 1) h = [{ year: h[0].year - 1, pop: 0 }, h[0]];
-  if (h.length < 2) return '<div class="dim">—</div>';
-  const W = 560, H = 170, L = 44, R = 8, T = 10, B = 22;
-  const ys = ticks(Math.max(...h.map((x) => x.pop), 1));
-  const top = ys[ys.length - 1];
-  const x0 = h[0].year, x1 = h[h.length - 1].year;
+/** How a chart's values read: a count, money, a share, a factor against normal. */
+type Unit = 'num' | 'usd' | 'pct' | 'idx';
+const valText = (v: number, u: Unit) => (u === 'usd' ? usd(v) : u === 'pct' ? `${(v * 100).toFixed(1)}%` : u === 'idx' ? `×${v.toFixed(2)}` : num(v));
+const tickText = (v: number, u: Unit) => (u === 'usd' ? usd(v) : u === 'pct' ? `${+(v * 100).toFixed(1)}%` : u === 'idx' ? v.toFixed(1) : fmt(v));
+
+/** "Nice" ticks spanning lo..hi (lo may be below zero). */
+function ticksSpan(lo: number, hi: number, n = 4): number[] {
+  if (lo >= 0) return ticks(hi, n);
+  const raw = (hi - lo) / n || 1;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? raw;
+  const out: number[] = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 0.999; v += step) out.push(Math.abs(v) < step * 1e-6 ? 0 : v);
+  return out;
+}
+
+/** Data behind each chart on screen, for the pointer readout. */
+const charts = new Map<string, { xs: number[]; vs: number[]; unit: Unit; label: string }>();
+
+/** A line chart of yearly figures, with a crosshair readout. */
+function lineChart(id: string, xs: number[], vs: number[], unit: Unit, label: string): string {
+  // Money and prices start when first counted, not at zero.
+  if (unit === 'usd' || unit === 'idx') {
+    let i = 0;
+    while (i < vs.length - 1 && vs[i] <= 0) i++;
+    if (i) (xs = xs.slice(i)), (vs = vs.slice(i));
+  }
+  if (xs.length === 1) (xs = [xs[0] - 1, xs[0]]), (vs = [unit === 'num' ? 0 : vs[0], vs[0]]);
+  if (xs.length < 2) return '<div class="dim">—</div>';
+  charts.set(id, { xs, vs, unit, label });
+  const W = 560, H = 170, L = 48, R = 8, T = 10, B = 22;
+  let lo = 0, hi = 0;
+  for (const v of vs) (lo = Math.min(lo, v)), (hi = Math.max(hi, v));
+  const ys = ticksSpan(lo, Math.max(hi, unit === 'pct' ? 0.01 : unit === 'idx' ? 1 : 1));
+  const bot = ys[0], top = ys[ys.length - 1];
+  const x0 = xs[0], x1 = xs[xs.length - 1];
   const X = (y: number) => L + ((y - x0) / Math.max(1, x1 - x0)) * (W - L - R);
-  const Y = (v: number) => T + (1 - v / top) * (H - T - B);
-  const pts = h.map((p) => `${X(p.year).toFixed(1)},${Y(p.pop).toFixed(1)}`).join(' ');
+  const Y = (v: number) => T + (1 - (v - bot) / Math.max(1e-9, top - bot)) * (H - T - B);
+  const pts = xs.map((x, i) => `${X(x).toFixed(1)},${Y(vs[i]).toFixed(1)}`).join(' ');
   const grid = ys
-    .map((v) => `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="grid"/><text x="${L - 6}" y="${Y(v) + 3.5}" text-anchor="end">${fmt(v)}</text>`)
+    .map((v) => `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="grid${v === 0 && bot < 0 ? ' zero' : ''}"/><text x="${L - 6}" y="${Y(v) + 3.5}" text-anchor="end">${tickText(v, unit)}</text>`)
     .join('');
   const span = x1 - x0;
   const xt = [x0, Math.round(x0 + span / 2), x1].filter((v, i, a) => a.indexOf(v) === i);
   const xl = xt.map((y) => `<text x="${X(y)}" y="${H - 6}" text-anchor="middle">${y}</text>`).join('');
-  return `<div class="popchart" data-x0="${x0}" data-x1="${x1}" data-l="${L}" data-r="${R}" data-w="${W}">
+  const base = Y(Math.max(0, bot));
+  return `<div class="popchart" data-chart="${id}" data-x0="${x0}" data-x1="${x1}" data-l="${L}" data-r="${R}" data-w="${W}">
     <svg viewBox="0 0 ${W} ${H}">${grid}${xl}
-      <polygon points="${X(x0)},${Y(0)} ${pts} ${X(x1)},${Y(0)}" class="area"/>
+      <polygon points="${X(x0)},${base} ${pts} ${X(x1)},${base}" class="area"/>
       <polyline points="${pts}" class="line"/>
       <line class="cross" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/>
       <circle class="dotm" r="4" visibility="hidden"/>
     </svg><div class="ctip" hidden></div></div>`;
+}
+
+const popChart = (h: { year: number; pop: number }[], id = 'pop') => lineChart(id, h.map((x) => x.year), h.map((x) => x.pop), 'num', 'people');
+
+/** Series a chart can switch between: key, button label, unit, readout label. */
+const TOWN_SERIES: [string, string, Unit, string][] = [
+  ['pop', 'Population', 'num', 'people'],
+  ['inc', 'Income', 'usd', 'median income'],
+  ['worth', 'Wealth', 'usd', 'median net worth'],
+  ['unemp', 'Unemployment', 'pct', 'out of work'],
+  ['price', 'Home prices', 'idx', 'home prices vs. normal'],
+];
+const WORLD_SERIES: [string, string, Unit, string][] = [
+  ['growth', 'Growth', 'pct', 'economic growth'],
+  ['infl', 'Inflation', 'pct', 'inflation'],
+  ['stock', 'Stocks', 'num', 'stock index'],
+  ['inc', 'Income', 'usd', 'median income'],
+  ['worth', 'Wealth', 'usd', 'median net worth'],
+  ['unemp', 'Unemployment', 'pct', 'out of work'],
+  ['price', 'Home prices', 'idx', 'home prices vs. normal'],
+  ['crime', 'Crime', 'num', 'crimes per 1,000 people'],
+];
+const seriesSeg = (scope: string, list: [string, string, Unit, string][], on: string, has: (k: string) => boolean) =>
+  `<div class="seg series-seg">${list.filter(([k]) => has(k)).map(([k, l]) => `<button data-series="${scope}:${k}" class="${on === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+
+/** A business on a line: name (to its building), what it is, staff, owner. */
+const bizRow = (b: BizInfo) =>
+  `<div class="bizrow"><div class="bz-top"><span class="bz-name">${b.building ? `<a class="link" data-building="${b.building}">${esc(b.name)}</a>` : esc(b.name)}</span>${b.owner ? chip(b.owner) : ''}</div><div class="dim">${esc(b.sector)} · ${num(b.staff)} staff · since ${b.founded}${b.gen > 1 ? ` · generation ${b.gen}` : ''}</div></div>`;
+
+/** A town's government: the mayor, the tax, where the money goes and what it buys. */
+function govBlock(gv: GovInfo): string {
+  const area = gv.areas
+    .map((name, i) => `<div class="hb"><span class="hl">${esc(name)}</span><span class="ht"><i style="width:${Math.min(100, gv.spend[i] * 200)}%"></i></span><span class="hv">${Math.round(gv.spend[i] * 100)}% <small class="${gv.q[i] < 0.9 ? 'warn' : ''}">×${gv.q[i].toFixed(2)}</small></span></div>`)
+    .join('');
+  return `<div class="cols">
+      <section><dl class="kv">
+        <dt>Mayor</dt><dd>${gv.mayor ? `${chip(gv.mayor)} <span class="dim">since ${gv.since}${gv.terms > 1 ? ` · ${gv.terms} terms` : ''}</span>` : '—'}</dd>
+        ${gv.mayor ? `<dt>Next election</dt><dd>${gv.next}</dd>` : ''}
+        <dt>Local tax</dt><dd>${(gv.tax * 100).toFixed(1)}% of income</dd>
+        <dt>Budget</dt><dd>${usd(gv.revenue)} a year${gv.treasury > 0.5 ? ` <span class="dim">· ${usd(gv.treasury)} saved</span>` : ''}</dd>
+        <dt>Crimes</dt><dd>${num(gv.crimes)} last year</dd>
+        ${gv.past.length ? `<dt>Before</dt><dd>${gv.past.map((r) => chip(r)).join(' ')}</dd>` : ''}
+      </dl></section>
+      <section><h3>Spending · quality</h3><div class="hbars">${area}</div></section>
+    </div>`;
 }
 
 /** A long history thinned to what a chart can show (the last point kept). */
@@ -216,6 +292,8 @@ export function initWorld(a: WorldActions) {
   let pq = '', plimit = 300, psort = 'age';
   let lastPlace: PlaceStatsMsg | null = null;
   const placeTrail: PlaceRef[] = [];
+  let townSeries = localStorage.getItem('ws.series.town') ?? 'pop';
+  let worldSeries = localStorage.getItem('ws.series.world') ?? 'growth';
   const same = (p: PlaceStatsMsg) => !!place && p.kind === place.kind && p.id === place.id && (p.group ?? '') === (place.group ?? '');
   /** A clicked group, narrowed to the place or group on screen (one filter of each sort). */
   const compose = (key: string) => {
@@ -249,9 +327,18 @@ export function initWorld(a: WorldActions) {
   };
 
   body.addEventListener('click', (e) => {
-    const t = (e.target as HTMLElement).closest('[data-person], [data-group], [data-tabgo], [data-region], [data-chron], [data-town], [data-country], [data-surname], [data-act], [data-psort]') as HTMLElement | null;
+    const t = (e.target as HTMLElement).closest('[data-person], [data-group], [data-tabgo], [data-region], [data-chron], [data-town], [data-country], [data-surname], [data-act], [data-psort], [data-series], [data-building]') as HTMLElement | null;
     if (!t) return;
     if (t.dataset.person) a.selectPerson(+t.dataset.person);
+    else if (t.dataset.building) a.selectBuilding(+t.dataset.building);
+    else if (t.dataset.series) {
+      const [scope, k] = t.dataset.series.split(':');
+      if (scope === 'town') townSeries = k;
+      else worldSeries = k;
+      localStorage.setItem(`ws.series.${scope}`, k);
+      if (place && lastPlace) renderPlace(lastPlace);
+      else if (last) render(last);
+    }
     else if (t.dataset.group) openPlace('group', 0, compose(t.dataset.group));
     else if (t.dataset.tabgo) {
       tab = t.dataset.tabgo as Tab;
@@ -333,19 +420,19 @@ export function initWorld(a: WorldActions) {
       el.querySelector('.dotm')?.setAttribute('visibility', 'hidden');
       (el.querySelector('.ctip') as HTMLElement).hidden = true;
     });
-    if (!c || history.length < 2) return;
+    const data = c ? charts.get(c.dataset.chart!) : undefined;
+    if (!c || !data || data.xs.length < 2) return;
     const svg = c.querySelector('svg')!;
     const r = svg.getBoundingClientRect();
     const W = +c.dataset.w!, L = +c.dataset.l!, R = +c.dataset.r!;
     const vx = ((e.clientX - r.left) / r.width) * W;
     const x0 = +c.dataset.x0!, x1 = +c.dataset.x1!;
     const year = x0 + ((vx - L) / (W - L - R)) * (x1 - x0);
-    let best = history[0];
-    for (const h of history) if (Math.abs(h.year - year) < Math.abs(best.year - year)) best = h;
-    const X = L + ((best.year - x0) / Math.max(1, x1 - x0)) * (W - L - R);
+    let idx = 0;
+    for (let i = 1; i < data.xs.length; i++) if (Math.abs(data.xs[i] - year) < Math.abs(data.xs[idx] - year)) idx = i;
+    const X = L + ((data.xs[idx] - x0) / Math.max(1, x1 - x0)) * (W - L - R);
     const line = c.querySelector('.line') as SVGPolylineElement;
     const pts = line.getAttribute('points')!.split(' ');
-    const idx = history.indexOf(best);
     const yv = +pts[idx].split(',')[1];
     const cross = c.querySelector('.cross')!;
     cross.setAttribute('x1', String(X));
@@ -357,7 +444,7 @@ export function initWorld(a: WorldActions) {
     dot.setAttribute('visibility', 'visible');
     const tip = c.querySelector('.ctip') as HTMLElement;
     tip.hidden = false;
-    tip.innerHTML = `<b>${num(best.pop)}</b> <span class="dim">people · ${best.year}</span>`;
+    tip.innerHTML = `<b>${valText(data.vs[idx], data.unit)}</b> <span class="dim">${esc(data.label)} · ${Math.round(data.xs[idx])}</span>`;
     const px = (X / W) * r.width;
     tip.style.left = `${Math.min(r.width - 150, Math.max(0, px - 60))}px`;
     tip.style.top = `${(yv / svg.viewBox.baseVal.height) * r.height - 34}px`;
@@ -401,6 +488,45 @@ export function initWorld(a: WorldActions) {
         <section><h3>Living, by generation</h3>${genBars(s.gens, s.living)}</section>
         <section><h3>Ages ♂ / ♀</h3>${pyramid(s.pyramid)}</section>
       </div>`;
+  }
+
+  /** The world economy: the cycle, prices and shares, their history, who gets what. */
+  function economy(s: WorldStatsMsg) {
+    const m = s.market;
+    const tile = (v: string, k: string, key = '') => `<div class="tile" ${key ? g(key) : ''}><b>${v}</b><span>${k}</span></div>`;
+    const pc = (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}%`;
+    const H = s.econHist;
+    const hasS = (k: string) => !!H[k] && H[k].length > 0;
+    if (!WORLD_SERIES.some(([k]) => k === worldSeries) || !hasS(worldSeries)) worldSeries = 'growth';
+    const spec = WORLD_SERIES.find(([k]) => k === worldSeries)!;
+    const life = s.lifeByIncome.some((v) => v > 0)
+      ? bars(['Poorest fifth', 'Second', 'Middle', 'Fourth', 'Richest fifth'].map((label, i) => ({ label, value: s.lifeByIncome[i] })).filter((r) => r.value > 0))
+      : '<div class="dim">—</div>';
+    const dyn = s.dynasties.length
+      ? `<div class="records">${s.dynasties
+          .map((d) => `<div class="rec"><span class="rl"><a class="link" ${g(`surname:${enc(d.name)}`)}>${esc(d.name)}</a>${d.country ? ` <small class="dim">${esc(d.country)}</small>` : ''}</span><span class="rv">${usd(d.worth)} <small class="dim">· ${num(d.n)} alive</small></span><span class="rp">${chip(d.top)}</span></div>`)
+          .join('')}</div>`
+      : '<div class="dim">—</div>';
+    return `<div class="tiles four">
+        ${tile(`${esc(m.phase)}`, m.phaseYears > 1 ? `economy · ${m.phaseYears} years` : 'economy')}
+        ${tile(pc(m.growth), 'growth last year')}
+        ${tile(pc(m.inflation), 'inflation last year')}
+        ${tile(`×${m.cpi.toFixed(2)}`, m.reforms ? `prices since the last reform` : 'prices since the start')}
+        ${tile(fmt(Math.round(m.stock)), 'stock index')}
+        ${tile(pc(m.stockRet), 'stocks last year')}
+        ${tile(fmt(s.businesses), 'businesses', 'bizowners')}
+        ${tile(fmt(s.landlords), 'landlords', 'landlords')}
+        ${tile(fmt(s.prisoners), 'in prison', 'prison')}
+        ${tile(fmt(m.reforms), m.reforms === 1 ? 'currency reform' : 'currency reforms')}
+      </div>
+      <h3>By year</h3>${seriesSeg('world', WORLD_SERIES, worldSeries, hasS)}
+      ${hasS(worldSeries) ? lineChart(`w:${worldSeries}`, H.y, H[worldSeries], spec[2], spec[3]) : '<div class="dim">—</div>'}
+      <div class="cols">
+        <section><h3>Age at death, by income</h3>${life}</section>
+        <section><h3>Biggest businesses</h3>${s.bigBusinesses.length ? s.bigBusinesses.map(bizRow).join('') : '<div class="dim">—</div>'}</section>
+      </div>
+      <h3>Richest families</h3>${dyn}
+      ${econBlock(s.econ)}`;
   }
 
   function places(s: WorldStatsMsg) {
@@ -465,7 +591,7 @@ export function initWorld(a: WorldActions) {
     date.textContent = s.date.replace(/,.*$/, '');
     const keep = body.scrollTop;
     body.innerHTML =
-      tab === 'Overview' ? overview(s) : tab === 'Economy' ? econBlock(s.econ) : tab === 'Places' ? places(s) : tab === 'Favorites' ? favorites(s) : tab === 'Records' ? records(s) : tab === 'Names' ? names(s) : chronicle(s);
+      tab === 'Overview' ? overview(s) : tab === 'Economy' ? economy(s) : tab === 'Places' ? places(s) : tab === 'Favorites' ? favorites(s) : tab === 'Records' ? records(s) : tab === 'Names' ? names(s) : chronicle(s);
     body.scrollTop = keep;
   }
 
@@ -508,6 +634,16 @@ export function initWorld(a: WorldActions) {
         })
         .join('') + (p.peopleTotal > p.people.length ? `<button class="more" data-act="more">Show more (${num(p.peopleTotal - p.people.length)} left)</button>` : '');
     body.scrollTop = keep;
+  }
+
+  /** A town's chart: population, or any of its yearly figures. */
+  function townChart(p: PlaceStatsMsg) {
+    const H: Series | undefined = p.hist;
+    const hasS = (k: string) => k === 'pop' || (!!H && !!H[k] && H[k].length > 1 && (k !== 'price' || H[k].some((v) => v > 0)));
+    if (!hasS(townSeries)) townSeries = 'pop';
+    const spec = TOWN_SERIES.find(([k]) => k === townSeries)!;
+    const chart = townSeries === 'pop' ? popChart(history) : lineChart(`t:${townSeries}`, H!.y, H![townSeries], spec[2], spec[3]);
+    return `<h3>By year</h3>${H && H.y.length > 1 ? seriesSeg('town', TOWN_SERIES, townSeries, hasS) : ''}${chart}`;
   }
 
   function placeBody(p: PlaceStatsMsg) {
@@ -584,9 +720,12 @@ export function initWorld(a: WorldActions) {
           ? ''
           : `<table class="ytable"><tr><th></th><th>Born</th><th>Died</th><th>Moved in</th><th>Moved out</th></tr>
         <tr><th>This year</th>${yr(p.year)}</tr><tr><th>Last year</th>${yr(p.lastYear)}</tr></table>
-      <h3>Population</h3>${popChart(history)}`
+      ${townChart(p)}`
       }
+      ${p.gov ? `<h3>Town hall</h3>${govBlock(p.gov)}` : ''}
+      ${p.rules?.length ? `<h3>Laws</h3><div class="chips">${p.rules.map((r) => `<span class="trait">${esc(r)}</span>`).join('')}</div>` : ''}
       ${recs}
+      ${p.businesses?.length ? `<h3>Businesses <span class="dim">${num(p.nBusinesses ?? p.businesses.length)}</span></h3><div class="blist">${p.businesses.map(bizRow).join('')}</div>` : ''}
       ${p.econ?.adults ? `<h3>Money &amp; work</h3>${econBlock(p.econ, true)}` : ''}
       <h3>Life stages</h3>${stageBar(p.stages)}
       ${gensAges}

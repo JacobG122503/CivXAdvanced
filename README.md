@@ -152,8 +152,9 @@ server gets a second one racing it after a few seconds; the first good answer wi
 - **Groups**: a generation, a life stage, an age band (men or women), couples, the married, the
   divorced, singles, people living alone, workers, job seekers, pupils, the retired, the homeless,
   a level of schooling, a job, a sector, college students, the hungry, home owners, renters, people
-  with a mortgage or student loans, people in debt, the richest and poorest tenth,
-  your spawns, your favourites, a family name, a first name, the dead, everyone ever born. Each gets
+  with a mortgage or student loans, people in debt, the richest and poorest tenth, business owners,
+  landlords, investors, prisoners, people with a record, the disabled, the ill, mayors, a character
+  trait, a background (grew up poor … rich), a business's staff, your spawns, your favourites, a family name, a first name, the dead, everyone ever born. Each gets
   the same full view: notable people, life stages, generations, ages, where they live (or died) by
   town and country, family names, households, and every one of them searchable and sortable, each
   opening their panel (with **Find** to go to them). Clicking a number inside a town or a group narrows it
@@ -180,10 +181,57 @@ server gets a second one racing it after a few seconds; the first good answer wi
   (any of the world's ~120,000 towns of 1,000+ people). Work and city life draw people to bigger
   places, retirement to smaller ones; crossing a border is rarer than staying in the country.
   Children only move with their family. Nobody teleports: a move that starts on screen and stays
-  within 250 km is driven along the roads; any other takes as long as the real trip (driving at
-  highway speed up to about 900 km, with a night's stop on long drives; flying beyond that, with time
-  for the airports). Travellers show as Driving / Flying to a town, with the time left, and their
-  trip survives a restart.
+  within 250 km is driven along the roads; any other takes as long as the real trip. Up to about
+  150 km people drive; in countries with real railways most longer trips under 1,000 km go by train;
+  beyond 900 km they fly, from the nearest of 3,245 real airports with scheduled flights (a big hub
+  for long hauls) to the one nearest the new home; and now and then (more often for the broke) they
+  sail between two of ~110 major ports along the world's shipping lanes (through Suez, Panama, round
+  the Cape). The fare comes out of their savings. On the map they show as a car, a train, a ship or
+  a plane; airports and ports are marked from far out. The panel reads "Flying from Denver
+  International Airport (DEN) to LaGuardia Airport (LGA)", "At the airport", "At sea", "On the
+  train", with the time left, and the trip survives a restart.
+- **Countries keep their own rules**: retirement age, pensions, minimum wage, free or paid college,
+  health care for all or private insurance, how high taxes are, estate tax, and how open the
+  borders are (the skilled, the rich, students and family get in more easily; a record makes it
+  harder). A country's view lists its laws.
+- **Society.** Everyone has a character (two or three of ambitious, lazy, kind, reckless, frugal,
+  adventurous, sociable, homebody), partly inherited. Character shows everywhere: how hard they push
+  for promotion, how they spend and save, whether they start a business, move away, commit a crime
+  or run for mayor, and whom they get on with. People keep up to four friends (met in town, at
+  work, at school, or through friends) and most couples now meet through people they know.
+  - **Businesses** are real: each has an owner, staff, revenue, profit and money in the bank, in a
+    real building (named from the map where it has a name). Owners take out what's left over; a
+    business that keeps losing money cuts staff, then goes bust. People start their own (the able,
+    the ambitious and the well off, from home or in an empty shop). When an owner retires or dies it
+    passes to a child (generation 2, 3 …) or is sold.
+  - **The economy** has booms, recessions and the odd shock; layoffs and hiring follow it. Prices
+    inflate (now and then they run away), pay keeps up with a yearly raise, rents lag behind. A
+    stock market rises over the decades with crashes along the way; most people put some savings
+    into shares. When prices reach 100× a currency reform knocks two zeros off every amount.
+  - **Housing market**: each town's home prices rise with demand and fall when it empties; full
+    towns build new homes. The well off buy homes to let and become landlords to the renters.
+  - **Town governments**: every town of 30+ elects a mayor every four years from up to three local
+    candidates (talent, wealth, friends, character, and the economy for the incumbent). The mayor
+    sets a local tax and splits the budget between schools, health care, police and roads, and each
+    shows: more college places taken, longer lives, fewer crimes and more caught, cheaper commutes.
+  - **Health**: illness and accidents (more with age, hunger, the street, recklessness) put people in
+    hospital; some leave a long-term condition or a disability (no more work, a benefit instead).
+    Without public health care the bill is theirs. The rich live about ten years longer than the poor.
+  - **Crime and prison**: the out-of-work, the homeless, the hungry, the young and the reckless are
+    likelier to steal, rob or deal; the victims are real people in town. The police catch some; a
+    conviction means a fine or prison, a record makes work harder to find, and a partner may not wait.
+  - **Inheritance**: savings, shares, rental homes and the business pass to the heirs, less estate
+    tax; big estates sometimes end in a family feud.
+- **Charts and records.** The world's **Economy** tab shows the cycle, inflation, prices, the stock
+  index, businesses, landlords and prisoners, year-by-year charts (growth, inflation, stocks, median
+  income and wealth, unemployment, home prices, crime), age at death by income, the biggest
+  businesses and the richest families. A town's view charts its population, income, wealth,
+  unemployment and home prices by year, shows its town hall (mayor, terms, next election, tax,
+  budget, spending and what it buys, past mayors) and its businesses. Records add the richest
+  person, rags to riches, the biggest and oldest family business and the longest-serving mayor. A
+  person's panel adds their character, background, office, health, record, business, landlord,
+  homes let, shares, net worth and friends; a building's panel, the business inside. A year skip's
+  summary adds the economy and society over the skip.
 - **Fixing the map**: a building's panel has a **Type** menu (Home, Workplace, School, Leisure, Park,
   Other, Remove). The change applies at once (anyone who no longer fits moves out) and is remembered
   for every later load of that place.
@@ -257,6 +305,7 @@ person's story and family tree, and the world's records.
 | Sim worker: fixed 1-minute step, analytic movement along timed polylines, day steps while skipping years | `src/sim/sim.ts`, `src/sim/simWorker.ts` |
 | Daily routine, life cycle, migration, families for new or converted worlds | `src/sim/schedule.ts`, `lifecycle.ts`, `migration.ts`, `families.ts` |
 | Economy: talent, schooling and college, jobs and pay, household budgets, homes and mortgages, inheritance, towns' food, health care and labour market, statistics | `src/sim/economy.ts` |
+| Society: the market and housing market, businesses, town governments, health, crime, character, friends, the yearly round, travel by car, train, ship and plane, country rules | `src/sim/market.ts`, `business.ts`, `gov.ts`, `health.ts`, `crime.ts`, `traits.ts`, `social.ts`, `society.ts`, `travel.ts`, `rules.ts` |
 | deck.gl layers from typed arrays, zoom LOD | `src/render/` |
 | UI panels: inspector, family tree (canvas), favourites and search, world stats and chronicle | `src/ui/` |
 
@@ -288,6 +337,8 @@ the seed + person + day). The same seed and actions give the same world, however
 - Infants stay home. The inter-city network ignores one-way tags.
 - People on foot are dots; only drivers and travelling households are drawn as vehicles. Cars don't
   queue at junctions or slow each other down.
+- Worlds saved before society get it on load: everyone gets a character and some shares; prices,
+  businesses, mayors and charts start from the day it loads.
 - Worlds saved before the economy get one on load: schooling, jobs, pay and savings to match each
   person's age, and home ownership by the household's age.
 - Positions travel to the renderer as transferred typed arrays, not a `SharedArrayBuffer`. SAB needs
@@ -305,4 +356,5 @@ Map data © OpenStreetMap contributors (ODbL). Buildings and addresses © Overtu
 its sources (Microsoft, Google, Esri, US DOT National Address Database, OpenAddresses); see
 https://docs.overturemaps.org/attribution/. Imagery © Esri, Maxar, Earthstar Geographics, and the
 GIS User Community. City names, positions and
-populations: GeoNames (geonames.org, CC BY 4.0), via the `all-the-cities` package.
+populations: GeoNames (geonames.org, CC BY 4.0), via the `all-the-cities` package. Airports:
+OurAirports (ourairports.com, public domain).

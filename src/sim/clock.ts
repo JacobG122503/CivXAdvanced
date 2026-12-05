@@ -40,6 +40,14 @@ export class Clock {
   get year() {
     return calendar(this.startYear, this.t).getUTCFullYear();
   }
+  /** The calendar year of a sim day. */
+  yearOfDay(day: number) {
+    return calendar(this.startYear, day * DAY).getUTCFullYear();
+  }
+  /** The calendar year most of a 365-day sim year falls in (sim years drift off the calendar). */
+  calYear(simYear: number) {
+    return this.yearOfDay((simYear - this.startYear) * YEAR_DAYS + 182);
+  }
   /** Year in 365-day sim years (what the yearly bookkeeping counts in). */
   get simYear() {
     return this.startYear + Math.floor(this.day / YEAR_DAYS);

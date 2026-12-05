@@ -143,6 +143,7 @@ const world = initWorld({
   requestPlace: (kind, id, q, limit, sort, group) => send({ type: 'placeStats', kind, id, q, limit, sort, group }),
   selectPerson: (id) => select({ kind: 'person', id }),
   selectRegion: (id) => select({ kind: 'region', id }),
+  selectBuilding: (id) => select({ kind: 'building', id }),
   flyTo: (pos) => map.flyTo({ center: pos, zoom: Math.max(12, map.getZoom()), duration: 1600 }),
   searchPeople: (q) => people.search(q),
 });

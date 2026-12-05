@@ -90,6 +90,33 @@ export class Person {
   /** Has a past (education, savings) worked out. */
   econInit = false;
 
+  // ---- character, friends, health, the law, property (see traits.ts, social.ts, health.ts, crime.ts, business.ts, market.ts) ----
+  /** Personality traits (TRAIT bits); 0 until given. */
+  traits = 0;
+  /** Up to four friends (person ids, 0 = none) and how each was met (2 bits each, FRIEND kinds). */
+  f0 = 0;
+  f1 = 0;
+  f2 = 0;
+  f3 = 0;
+  fk = 0;
+  /** Long-term conditions (HEALTH bits). */
+  health = 0;
+  /** In hospital until this day. */
+  sickUntil = 0;
+  /** In prison until this day (0: free); convictions. */
+  prisonUntil = 0;
+  record = 0;
+  /** The business they work for and the one they own (ids, 0 = none). */
+  biz = 0;
+  owns = 0;
+  /** Units of the world stock index held. */
+  shares = 0;
+  /** Homes owned and let out (in the town `homesAt`). */
+  homes = 0;
+  homesAt = -1;
+  /** How well off the family they grew up in was: 0 (poorest fifth) to 4 (richest), -1 unknown. */
+  origin = -1;
+
   constructor(
     public id: number,
     public sex: 'M' | 'F',
@@ -111,17 +138,19 @@ export class Person {
   }
 }
 
-export function stageFor(age: number): LifeStage {
+/** Life stage by age; people retire at their country's retirement age. */
+export function stageFor(age: number, retire = CONFIG.life.adultMax + 1): LifeStage {
   const l = CONFIG.life;
   if (age <= l.infantMax) return 'INFANT';
   if (age <= l.childMax) return 'CHILD';
   if (age <= l.studentMax) return 'STUDENT';
-  if (age <= l.adultMax) return 'ADULT';
+  if (age < retire) return 'ADULT';
   return 'RETIRED';
 }
 
 /** Yearly probability of dying at a given age (Gompertz-Makeham, plus infant risk). */
 export function annualMortality(age: number): number {
   const q = 0.0004 + 0.000028 * Math.exp(0.094 * age) + (age < 1 ? 0.004 : 0);
-  return Math.min(0.6, q);
+  // Nobody has lived much past 122.
+  return age >= 125 ? 1 : Math.min(0.6, q);
 }

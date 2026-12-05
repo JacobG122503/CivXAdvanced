@@ -9,6 +9,21 @@ import type { RegionRenderPayload, TileRenderPayload } from '../shared/types';
 import { lodFor } from './lod';
 import { CONFIG } from '../config';
 import { vehicleAtlas } from './vehicles';
+import { airportList, PORTS } from '../sim/travel';
+
+/** Airports and ports on the map: big airports from far out, all of them closer in. */
+const BIG_AIRPORTS = airportList.filter((a) => a[4]);
+const PORT_PTS = PORTS.map((p) => ({ name: p[0], pos: [p[1], p[2]] as [number, number] }));
+
+type TripGroup = { n: number; idx: Uint32Array; pos: Float64Array; angle: Float32Array };
+const emptyTrips = (): TripGroup => ({ n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), angle: new Float32Array(0) });
+/** Trip layers by how they travel (travel HOW: 0 road, 1 air, 3 sea, 4 rail). */
+const TRIP_LAYERS: { how: number; id: string; icon: string; size: number; color?: [number, number, number, number]; maxZoom?: number }[] = [
+  { how: 0, id: 'trip-cars', icon: 'car', size: 13, color: [255, 120, 90, 235], maxZoom: 12.5 },
+  { how: 4, id: 'trains', icon: 'train', size: 22 },
+  { how: 3, id: 'ships', icon: 'ship', size: 24 },
+  { how: 1, id: 'planes', icon: 'plane', size: 26 },
+];
 
 type RGBA = [number, number, number, number];
 
@@ -64,9 +79,8 @@ export class RenderState {
   /** People on foot (or at a place) and people driving, as indices into the snapshot. */
   walk = { n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), colors: new Uint8Array(0) };
   cars = { n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), colors: new Uint8Array(0), angle: new Float32Array(0) };
-  /** Households travelling off the map, by road and by air, as indices into the snapshot's trips. */
-  tripCars = { n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), angle: new Float32Array(0) };
-  planes = { n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), angle: new Float32Array(0) };
+  /** Households travelling off the map, by how they travel, as indices into the snapshot's trips. */
+  trips = new Map<number, TripGroup>();
   regionMsg: RegionsMsg | null = null;
   personPath: Float64Array | null = null;
   personPos: [number, number] | null = null;
@@ -166,22 +180,22 @@ export class RenderState {
     }
     this.walk = W;
     this.cars = C;
-    let np = 0;
-    for (let j = 0; j < s.tripN; j++) if (s.trips[j * 4 + 3] === 1) np++;
-    const nr = s.tripN - np;
-    const TC = { n: nr, idx: new Uint32Array(nr), pos: new Float64Array(nr * 2), angle: new Float32Array(nr) };
-    const PL = { n: np, idx: new Uint32Array(np), pos: new Float64Array(np * 2), angle: new Float32Array(np) };
-    let a = 0, b = 0;
+    const count = new Map<number, number>();
     for (let j = 0; j < s.tripN; j++) {
-      const o = s.trips[j * 4 + 3] === 1 ? PL : TC;
-      const k = o === PL ? b++ : a++;
+      const h = s.trips[j * 4 + 3];
+      count.set(h, (count.get(h) ?? 0) + 1);
+    }
+    const groups = new Map<number, TripGroup>();
+    for (const [h, n] of count) groups.set(h, { n: 0, idx: new Uint32Array(n), pos: new Float64Array(n * 2), angle: new Float32Array(n) });
+    for (let j = 0; j < s.tripN; j++) {
+      const o = groups.get(s.trips[j * 4 + 3])!;
+      const k = o.n++;
       o.idx[k] = j;
       o.pos[k * 2] = s.trips[j * 4];
       o.pos[k * 2 + 1] = s.trips[j * 4 + 1];
       o.angle[k] = -s.trips[j * 4 + 2];
     }
-    this.tripCars = TC;
-    this.planes = PL;
+    this.trips = groups;
   }
 
   /** The snapshot person behind a picked object, if any. */
@@ -190,8 +204,11 @@ export class RenderState {
     if (!s || index < 0) return null;
     if (layerId === 'agents') return index < this.walk.n ? s.ids[this.walk.idx[index]] : null;
     if (layerId === 'cars') return index < this.cars.n ? s.ids[this.cars.idx[index]] : null;
-    if (layerId === 'trip-cars') return index < this.tripCars.n ? s.tripIds[this.tripCars.idx[index]] : null;
-    if (layerId === 'planes') return index < this.planes.n ? s.tripIds[this.planes.idx[index]] : null;
+    const tl = TRIP_LAYERS.find((l) => l.id === layerId);
+    if (tl) {
+      const o = this.trips.get(tl.how) ?? emptyTrips();
+      return index < o.n ? s.tripIds[o.idx[index]] : null;
+    }
     return null;
   }
 
@@ -462,35 +479,84 @@ export class RenderState {
         );
       }
     }
-    // Households moving between towns off the map: cars on the road, planes in the air.
-    if (s && t.agents) {
+    // Airports and ports: the big ones from far out, every airport closer in, codes when near.
+    if (this.zoom >= 3.5 && this.zoom < 13) {
       const v = vehicleAtlas();
-      const TC = this.tripCars, PL = this.planes;
-      if (TC.n && this.zoom < 12.5) {
+      const airports = this.zoom >= 6.5 ? airportList : BIG_AIRPORTS;
+      const sz = this.zoom >= 8 ? 15 : 11;
+      out.push(
+        new IconLayer({
+          id: 'airports',
+          data: airports,
+          iconAtlas: v.atlas,
+          iconMapping: v.mapping,
+          getIcon: () => 'plane',
+          getPosition: (a: (typeof airportList)[number]) => [a[2], a[3]],
+          getAngle: -45,
+          getSize: sz,
+          sizeUnits: 'pixels',
+          billboard: false,
+          opacity: 0.75,
+        } as never),
+        new IconLayer({
+          id: 'ports',
+          data: PORT_PTS,
+          iconAtlas: v.atlas,
+          iconMapping: v.mapping,
+          getIcon: () => 'ship',
+          getPosition: (p: { pos: [number, number] }) => p.pos,
+          getSize: sz + 1,
+          sizeUnits: 'pixels',
+          billboard: false,
+          opacity: 0.75,
+        } as never),
+      );
+      if (this.zoom >= 7) {
         out.push(
-          new IconLayer({
-            id: 'trip-cars',
-            data: { length: TC.n, attributes: { getPosition: { value: TC.pos, size: 2 }, getAngle: { value: TC.angle, size: 1 } } },
-            iconAtlas: v.atlas,
-            iconMapping: v.mapping,
-            getIcon: () => 'car',
-            getColor: [255, 120, 90, 235],
-            getSize: 13,
-            sizeUnits: 'pixels',
-            billboard: false,
-            pickable: true,
+          new TextLayer({
+            id: 'airport-codes',
+            data: this.zoom >= 9 ? airports : BIG_AIRPORTS,
+            getPosition: (a: (typeof airportList)[number]) => [a[2], a[3]],
+            getText: (a: (typeof airportList)[number]) => (this.zoom >= 10 ? `${a[1]} (${a[0]})` : a[0]),
+            getSize: 11,
+            getColor: [200, 225, 255, 220],
+            getPixelOffset: [0, 14],
+            fontFamily: 'system-ui, sans-serif',
+            outlineWidth: 2,
+            outlineColor: [6, 9, 16, 230],
+            fontSettings: { sdf: true },
+          } as never),
+          new TextLayer({
+            id: 'port-names',
+            data: PORT_PTS,
+            getPosition: (p: { pos: [number, number] }) => p.pos,
+            getText: (p: { name: string }) => `Port of ${p.name}`,
+            getSize: 11,
+            getColor: [170, 220, 235, 220],
+            getPixelOffset: [0, 15],
+            fontFamily: 'system-ui, sans-serif',
+            outlineWidth: 2,
+            outlineColor: [6, 9, 16, 230],
+            fontSettings: { sdf: true },
           } as never),
         );
       }
-      if (PL.n) {
+    }
+    // Households moving between towns off the map: by car, train, ship and plane.
+    if (s && t.agents) {
+      const v = vehicleAtlas();
+      for (const l of TRIP_LAYERS) {
+        const o = this.trips.get(l.how);
+        if (!o?.n || (l.maxZoom && this.zoom >= l.maxZoom)) continue;
         out.push(
           new IconLayer({
-            id: 'planes',
-            data: { length: PL.n, attributes: { getPosition: { value: PL.pos, size: 2 }, getAngle: { value: PL.angle, size: 1 } } },
+            id: l.id,
+            data: { length: o.n, attributes: { getPosition: { value: o.pos, size: 2 }, getAngle: { value: o.angle, size: 1 } } },
             iconAtlas: v.atlas,
             iconMapping: v.mapping,
-            getIcon: () => 'plane',
-            getSize: 26,
+            getIcon: () => l.icon,
+            ...(l.color ? { getColor: l.color } : {}),
+            getSize: l.size,
             sizeUnits: 'pixels',
             billboard: false,
             pickable: true,

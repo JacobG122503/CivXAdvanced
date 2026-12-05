@@ -9,8 +9,15 @@ import { YEAR_DAYS } from './clock';
 import { familyPool, firstName, pickPool, surnameFor } from './names';
 import { annualMortality, stageFor, type Person } from './person';
 import { EV, FLAG } from './registry';
-import { beginMigration, chooseDestination, tryMigrate, WHY } from './migration';
-import { bequeath, canAfford, career, healthRisk, inheritTalent, runBudget, startJob } from './economy';
+import { arriveHousehold, beginMigration, chooseDestination, tryMigrate, WHY } from './migration';
+import { bequeath, canAfford, career, econOf, healthRisk, inheritTalent, runBudget, startJob } from './economy';
+import { joinBusiness, maybeFound } from './business';
+import { crimeCheck, hireOdds, prisonCheck } from './crime';
+import { healthCheck, noteDeath } from './health';
+import { hiringFactor } from './market';
+import { circle, MET } from './social';
+import { socialLife } from './social';
+import { chemistry, has, strain, TRAIT } from './traits';
 import type { Sim } from './sim';
 
 const L = CONFIG.life;
@@ -20,15 +27,15 @@ const monthlyToYearly = (m: number) => 1 - Math.pow(1 - m, 12);
 /** Chance of dying within a check period (1, 3 or 6 months), by whole year of age. */
 const DEATH = new Map([1, 3, 6, 12].map((months) => [months, Array.from({ length: 151 }, (_, a) => per(annualMortality(a), months))]));
 
-/** Yearly chance an adult moves to another town without being pushed, by age. */
-function moveRate(age: number) {
+/** Yearly chance an adult moves to another town without being pushed, by age and character. */
+function moveRate(p: Person, age: number) {
   if (age < 18) return 0;
-  if (age < 25) return 0.045;
-  if (age < 35) return 0.035;
-  if (age < 45) return 0.02;
-  if (age < 65) return 0.011;
-  return 0.007;
+  const base = age < 25 ? 0.045 : age < 35 ? 0.035 : age < 45 ? 0.02 : age < 65 ? 0.011 : 0.007;
+  return base * (has(p, TRAIT.ADVENTUROUS) ? 2.2 : has(p, TRAIT.HOMEBODY) ? 0.35 : 1);
 }
+
+/** Retirement age where someone lives. */
+export const retireAt = (sim: Sim, p: Person) => econOf(sim, sim.regions.get(p.regionId)).rules.retire;
 
 export function livingWithParents(sim: Sim, p: Person): boolean {
   if (p.householdId == null) return false;
@@ -42,7 +49,7 @@ export function livingWithParents(sim: Sim, p: Person): boolean {
 export function ensureAssignments(sim: Sim, p: Person) {
   if (p.aslot < 0) return dormantAssignments(sim, p);
   const age = p.ageYears(sim.clock.day);
-  p.lifeStage = stageFor(age);
+  p.lifeStage = stageFor(age, retireAt(sim, p));
   p.workPending = p.schoolPending = false;
   const home = p.homeId != null ? sim.buildings.get(p.homeId) : undefined;
   const at: [number, number] = home ? home.pos : [p.x, p.y];
@@ -64,12 +71,22 @@ export function ensureAssignments(sim: Sim, p: Person) {
   } else {
     if (p.schoolId != null) sim.setSchool(p, null);
     if (p.lifeStage === 'ADULT') {
-      if (p.workId == null && sim.clock.day >= p.searchCooldown) {
-        const j = sim.findJob(at[0], at[1]);
+      // Someone running a business from home works there.
+      if (p.owns && p.workId == null) {
+        const ob = sim.businesses.get(p.owns);
+        if (ob && !ob.closed && ob.building == null && ob.region === p.regionId && p.biz === ob.id) {
+          p.workPending = true;
+          return;
+        }
+      }
+      // Disabled people don't look for work; those with a record find it harder.
+      if (p.workId == null && sim.clock.day >= p.searchCooldown && !(p.health & 2)) {
+        const j = sim.rng.chance(Math.min(1, hireOdds(p) * hiringFactor(sim))) ? sim.findJob(at[0], at[1]) : null;
         if (j) {
           sim.setJob(p, j.id);
           p.unemployedMonths = 0;
           startJob(sim, p, j.sector);
+          joinBusiness(sim, p);
           sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(sim.jobLabel(p, sim.buildingLabel(j.id))));
         } else p.searchCooldown = sim.clock.day + 45;
       }
@@ -83,7 +100,7 @@ export function ensureAssignments(sim: Sim, p: Person) {
  */
 export function dormantAssignments(sim: Sim, p: Person, months = 3) {
   const age = p.ageYears(sim.clock.day);
-  p.lifeStage = stageFor(age);
+  p.lifeStage = stageFor(age, retireAt(sim, p));
   const s = p.lifeStage;
   if (s === 'CHILD' || s === 'STUDENT') {
     if (p.workId != null) sim.setJob(p, null);
@@ -105,23 +122,39 @@ export function dormantAssignments(sim: Sim, p: Person, months = 3) {
     return;
   }
   // Without a home, finding work is harder (but it's the way back to one).
-  if (p.workId != null || p.workPending || (!p.housed && !sim.rng.chance(0.7))) return;
+  if (p.workId != null || p.workPending || p.health & 2 || (!p.housed && !sim.rng.chance(0.7))) return;
   const r = sim.regions.get(p.regionId);
   if (!r) return;
   // Jobs in the town and within commuting distance: the town's own, or a share of the area's.
   const room = r.jobCap - r.employed;
   // About 60% find work within three months (the odds scale with the time between checks).
-  if ((room > 0 || sim.rng.chance(0.15)) && sim.rng.chance(1 - Math.pow(0.4, months / 3))) {
+  if ((room > 0 || sim.rng.chance(0.15)) && sim.rng.chance((1 - Math.pow(0.4, months / 3)) * hiringFactor(sim) * hireOdds(p))) {
     p.workPending = true;
     p.unemployedMonths = 0;
     r.employed++;
     startJob(sim, p, -1);
-    sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(sim.jobLabel(p, `work in ${sim.label(r)}`)));
+    joinBusiness(sim, p);
+    const bz = p.biz ? sim.businesses.get(p.biz) : undefined;
+    sim.reg.event(p.id, sim.clock.day, EV.JOB, sim.reg.str(sim.jobLabel(p, bz ? bz.name : `work in ${sim.label(r)}`)));
   }
 }
 
 export function lifeCheck(sim: Sim, p: Person, months: number) {
-  if (p.state === 'MIGRATING' || p.slot < 0) return;
+  if (p.slot < 0) return;
+  if (p.state === 'MIGRATING') {
+    // Someone on the move whose household isn't travelling any more (left behind by a move that
+    // ended some other way) is back where they live; a trip off the map that should have ended, ends.
+    const hh = p.householdId != null ? sim.households.get(p.householdId) : undefined;
+    if (!hh || !hh.migrating) {
+      p.state = 'AT_HOME';
+      p.migrationTargetRegion = null;
+      p.path = null;
+      sim.refreshAwake(p);
+    } else if (!p.path && (hh.arriveAt == null || sim.now >= hh.arriveAt + 86400) && !sim.transit.includes(hh)) {
+      arriveHousehold(sim, hh);
+      return;
+    } else return;
+  }
   const rng = sim.rng;
   const today = sim.clock.day;
   const age = p.ageYears(today);
@@ -131,11 +164,26 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
     die(sim, p);
     return;
   }
+  // In prison: life is on hold (a partner may not wait).
+  if (prisonCheck(sim, p)) {
+    if (p.partnerId != null && rng.chance(1 - Math.pow(1 - 0.15, months / 12))) {
+      const q = sim.persons.get(p.partnerId);
+      if (q && q.partnerId === p.id) split(sim, p, q, sim.reg.has(p.id, FLAG.MARRIED), p.householdId === q.householdId);
+    }
+    return;
+  }
+  healthCheck(sim, p, age, months);
+  if (age >= 14) socialLife(sim, p, age, months);
+  if (age >= 15 && p.slot >= 0) crimeCheck(sim, p, age, months);
+  if (p.prisonUntil) return;
   // Round birthdays from 100 on make the chronicle.
   if (age >= 100 && age % 5 === 0 && Math.floor((today - months * 30.4 - p.birthDay) / YEAR_DAYS) < age) sim.centenarian(p, age);
 
   const awake = p.aslot >= 0;
-  if (age >= 18 && p.lifeStage !== 'RETIRED') career(sim, p, age, months);
+  if (age >= 18 && p.lifeStage !== 'RETIRED') {
+    career(sim, p, age, months);
+    maybeFound(sim, p, age, months);
+  }
   if (awake) ensureAssignments(sim, p);
   else dormantAssignments(sim, p, months);
   // The household's budget, about monthly (whichever member comes up first).
@@ -167,7 +215,7 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
   let push = pressured ? (canAfford(sim, [p], region, true) ? CONFIG.migration.pushMonthly : CONFIG.migration.jobPushMonthly) : 0;
   if (stage === 'ADULT') {
     // Out of work since the last look (a job lost just now counts from now).
-    if (p.workId == null && !p.workPending && !p.study) {
+    if (p.workId == null && !p.workPending && !p.study && !(p.health & 2)) {
       const lost = sim.reg.lastEvent(p.id, EV.LAID_OFF);
       p.unemployedMonths += today - lost < months * 30.4 ? Math.round((today - lost) / 30.4) : months;
     } else p.unemployedMonths = 0;
@@ -193,14 +241,14 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
     }
     // Long out of work, or stuck at the parents' while able to afford a place of their own.
     const stuck = withParents && age >= 24 && p.homePressure >= 12 && canAfford(sim, [p], region);
-    if (!pressured && (p.unemployedMonths >= 6 || stuck)) {
+    if (!pressured && ((p.unemployedMonths >= 6 && !(p.health & 2)) || stuck)) {
       pressured = true;
       push = CONFIG.migration.jobPushMonthly;
     }
   }
   if (p.slot >= 0) {
     // Partners decide together, so each of them counts half.
-    const rate = moveRate(age) * (p.partnerId != null ? 0.5 : 1);
+    const rate = moveRate(p, age) * (p.partnerId != null ? 0.5 : 1);
     if ((pressured && rng.chance(per(monthlyToYearly(push), months))) || rng.chance(per(rate, months))) {
       tryMigrate(sim, p, pressured);
     }
@@ -251,13 +299,29 @@ export function movingUnit(sim: Sim, p: Person): Person[] {
 
 function tryPair(sim: Sim, p: Person, age: number) {
   const today = sim.clock.day;
+  let best: Person | null = null, bestScore = Infinity, how: number = MET.TOWN;
+  const ph = sim.homePos(p);
+  // Most couples meet through people they know: friends, friends of friends, work, school.
+  for (const c of circle(sim, p)) {
+    const q = c.q;
+    if (q === p || q.slot < 0 || q.sex === p.sex || q.partnerId != null || q.lifeStage !== 'ADULT' || q.state === 'MIGRATING' || q.prisonUntil > today) continue;
+    const gap = Math.abs(q.ageYears(today) - age);
+    if (gap > 10 || sim.reg.related(p.id, q.id)) continue;
+    const qh = sim.homePos(q);
+    const km = fastDist(ph[0], ph[1], qh[0], qh[1]) / 1000;
+    if (km > 60) continue;
+    const score = gap + km * 0.2 + chemistry(p, q) - 4;
+    if (score < bestScore) {
+      bestScore = score;
+      best = q;
+      how = c.how;
+    }
+  }
   const lists = sim.singlesNear(p.regionId);
   let total = 0;
   for (const l of lists) total += l.length;
-  if (total < 2) return;
-  let best: Person | null = null, bestScore = Infinity;
-  const ph = sim.homePos(p);
-  for (let k = 0; k < 40; k++) {
+  if (total < 2 && !best) return;
+  for (let k = 0; k < (total < 2 ? 0 : best ? 12 : 40); k++) {
     let u = sim.rng.int(total);
     let q: Person | undefined;
     for (const l of lists) {
@@ -267,20 +331,25 @@ function tryPair(sim: Sim, p: Person, age: number) {
       }
       u -= l.length;
     }
-    if (!q || q === p || q.slot < 0 || q.sex === p.sex || q.partnerId != null || q.lifeStage !== 'ADULT' || q.state === 'MIGRATING') continue;
+    if (!q || q === p || q.slot < 0 || q.sex === p.sex || q.partnerId != null || q.lifeStage !== 'ADULT' || q.state === 'MIGRATING' || q.prisonUntil > today) continue;
     const qa = q.ageYears(today);
     const gap = Math.abs(qa - age);
     if (gap > 8 || qa > 55 || sim.reg.related(p.id, q.id)) continue;
     const qh = sim.homePos(q);
     const km = fastDist(ph[0], ph[1], qh[0], qh[1]) / 1000;
     if (km > 25) continue;
-    const score = gap + km * 0.3;
+    const score = gap + km * 0.3 + chemistry(p, q);
     if (score < bestScore) {
       bestScore = score;
       best = q;
+      how = MET.TOWN;
     }
   }
-  if (best) pair(sim, p, best);
+  if (best) {
+    pair(sim, p, best);
+    sim.reg.event(p.id, today, EV.MET, how);
+    sim.reg.event(best.id, today, EV.MET, how);
+  }
 }
 
 function pair(sim: Sim, a: Person, b: Person) {
@@ -385,6 +454,7 @@ export function die(sim: Sim, p: Person) {
     }
   }
   sim.reg.died(p.id, sim.clock.day, p.regionId);
+  noteDeath(sim, p, age);
   sim.onDeath(p, age);
   p.state = 'DEAD';
   sim.removePerson(p);
@@ -407,7 +477,7 @@ const TAKES_NAME: Record<string, number> = {
 /** One couple's year (or months): moving in, marrying, splitting up. p is the woman. */
 function couple(sim: Sim, p: Person, age: number, months: number) {
   const q = sim.persons.get(p.partnerId!);
-  if (!q || q.partnerId !== p.id || p.state === 'MIGRATING' || q.state === 'MIGRATING') return;
+  if (!q || q.partnerId !== p.id || p.state === 'MIGRATING' || q.state === 'MIGRATING' || q.prisonUntil > sim.clock.day) return;
   const reg = sim.reg, rng = sim.rng, today = sim.clock.day;
   const married = reg.has(p.id, FLAG.MARRIED);
   const since = reg.lastEvent(p.id, married ? EV.MARRIED : EV.PAIRED);
@@ -416,7 +486,7 @@ function couple(sim: Sim, p: Person, age: number, months: number) {
   const qa = q.ageYears(today);
   // Older couples rarely part.
   const calm = Math.min(age, qa) >= 50 ? 0.4 : 1;
-  const end = married ? L.divorce[years < 10 ? 0 : 1] : L.breakUp[together ? 0 : 1];
+  const end = (married ? L.divorce[years < 10 ? 0 : 1] : L.breakUp[together ? 0 : 1]) * strain(p, q);
   if (rng.chance(per(end * calm, months))) {
     split(sim, p, q, married, together);
     return;

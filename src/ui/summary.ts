@@ -60,6 +60,28 @@ export interface SummaryActions {
   openTown: (regionId: number) => void;
 }
 
+/** The economy and society over the skip. */
+function society(x: SkipSummaryMsg['society'], stat: (v: string, k: string, d?: string) => string) {
+  const times = (v: number) => (v >= 10 ? `×${fmt(Math.round(v))}` : `×${v.toFixed(2)}`);
+  return `<h3>Economy &amp; society</h3><div class="sum-grid five">
+    ${stat(times(x.inflation), 'prices')}
+    ${stat(times(x.stocks), 'stock market')}
+    ${stat(fmt(x.recessions), x.recessions === 1 ? 'year of recession' : 'years of recession')}
+    ${stat(fmt(x.crashes), x.crashes === 1 ? 'stock crash' : 'stock crashes')}
+    ${stat(fmt(x.founded), 'businesses started')}
+    ${stat(fmt(x.bankrupt), 'went bust')}
+    ${stat(fmt(x.elections), 'elections')}
+    ${stat(fmt(x.crimes), 'crimes')}
+    ${stat(fmt(x.jailed), 'sent to prison')}
+    ${stat(fmt(x.hospital), 'hospital stays')}
+    ${x.homesBuilt ? stat(fmt(x.homesBuilt), 'homes built') : ''}
+    ${x.rentalsBought ? stat(fmt(x.rentalsBought), 'homes bought to let') : ''}
+    ${x.feuds ? stat(fmt(x.feuds), 'inheritance feuds') : ''}
+    ${x.refused ? stat(fmt(x.refused), 'turned away at a border') : ''}
+    ${x.reforms ? stat(fmt(x.reforms), x.reforms === 1 ? 'currency reform' : 'currency reforms') : ''}
+  </div>`;
+}
+
 export function initSummary(a: SummaryActions) {
   const el = document.getElementById('summary')!;
   const title = document.getElementById('sum-title')!;
@@ -126,6 +148,7 @@ export function initSummary(a: SummaryActions) {
           ${stat(fmt(s.money.homesBought), 'homes bought')}
           ${stat(fmt(s.money.evictions), 'evictions')}
         </div>` : ''}
+        ${s.society ? society(s.society, stat) : ''}
         ${s.favs ? favorites(s.favs, stat) : ''}
         <div class="sum-cols">
           <section><h3>Towns</h3>${towns}</section>

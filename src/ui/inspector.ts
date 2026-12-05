@@ -3,7 +3,7 @@
  * story), a region (population, capacity, age pyramid, growth, migration) or a building.
  */
 import { KIND_NAMES } from '../shared/types';
-import type { BuildingInfo, PersonInfo, PersonRef, RegionInfo } from '../shared/messages';
+import type { BizInfo, BuildingInfo, PersonInfo, PersonRef, RegionInfo } from '../shared/messages';
 import { KIND_COLORS, fmt } from '../render/layers';
 import { chip, dayBar, esc, inMinutes, parts, stateColor, usd } from './people';
 
@@ -184,8 +184,52 @@ export function initInspector(a: InspectorActions) {
           .join('')}</ol>`
       : '';
 
-    el.innerHTML = head + now + btns + facts + tiles + section('money', 'Money & work', money(p)) + section('family', 'Family', anyFamily ? family : '') + section('story', 'Life story', story);
+    const friends = p.life?.friends.length
+      ? `<div class="tree"><div class="gen"><div>${p.life.friends.map((f) => chip(f.ref, ` <small class="dim">${esc(f.how)}</small>`)).join('')}</div></div></div>`
+      : '';
+    el.innerHTML = head + now + btns + facts + tiles + section('life', 'Life', life(p)) + section('money', 'Money & work', money(p)) + section('friends', 'Friends', friends) + section('family', 'Family', anyFamily ? family : '') + section('story', 'Life story', story);
     el.scrollTop = keepScroll;
+  }
+
+  function life(p: PersonInfo): string {
+    const l = p.life;
+    if (!l) return '';
+    const grown = p.stage === 'ADULT' || p.stage === 'RETIRED';
+    const rows = [
+      l.traits.length ? `<dt>Character</dt><dd><div class="chips">${l.traits.map((t) => `<span class="trait">${esc(t)}</span>`).join('')}</div></dd>` : '',
+      l.origin ? `<dt>Background</dt><dd>${esc(l.origin)}</dd>` : '',
+      l.mayor ? `<dt>Office</dt><dd><b>${esc(l.mayor)}</b></dd>` : '',
+      l.travel ? `<dt>Travel</dt><dd>${esc(l.travel)}</dd>` : '',
+      l.health.length ? `<dt>Health</dt><dd>${l.health.map((h) => `<span class="warn">${esc(h)}</span>`).join(' · ')}</dd>` : '',
+      l.prison ? `<dt>Law</dt><dd><span class="warn">${esc(l.prison)}</span></dd>` : l.record ? `<dt>Law</dt><dd>${l.record} ${l.record === 1 ? 'conviction' : 'convictions'}</dd>` : '',
+      l.business ? `<dt>${l.business.owner?.id === p.id ? 'Owns' : 'Works for'}</dt><dd>${bizLine(l.business, l.business.owner?.id === p.id)}</dd>` : l.employer ? `<dt>Employer</dt><dd>${esc(l.employer)}</dd>` : '',
+      l.landlord ? `<dt>Landlord</dt><dd>${chip(l.landlord)}</dd>` : '',
+      l.homesLet ? `<dt>Lets out</dt><dd>${l.homesLet.n} ${l.homesLet.n === 1 ? 'home' : 'homes'}${l.homesLet.town ? ` in ${esc(l.homesLet.town)}` : ''} <span class="dim">· ${usd(l.homesLet.value)}</span></dd>` : '',
+      grown && l.shares > 0.5 ? `<dt>Shares</dt><dd>${usd(l.shares)}</dd>` : '',
+      grown ? `<dt>Net worth</dt><dd><b class="${l.worth < 0 ? 'warn' : ''}">${usd(l.worth)}</b></dd>` : '',
+    ].join('');
+    return rows ? `<dl class="kv">${rows}</dl>` : '';
+  }
+
+  /** A business in a line or three: name, what it is, who runs it, how it's doing. */
+  function bizLine(b: BizInfo, mine: boolean): string {
+    const name = b.building ? `<a class="link" data-building="${b.building}">${esc(b.name)}</a>` : esc(b.name);
+    const who = !mine && b.owner ? ` · ${chip(b.owner)}` : '';
+    const since = `since ${b.founded}${b.gen > 1 ? ` · generation ${b.gen}` : ''}`;
+    return `${name}${who}<div class="dim">${esc(b.sector)} · ${b.staff} staff · ${since}</div>${mine ? `<div class="dim">Profit ${b.profit < 0 ? `<span class="warn">${usd(b.profit)}</span>` : usd(b.profit)} · took ${usd(b.drawn)}</div>` : ''}`;
+  }
+
+  function bizBlock(b: BizInfo): string {
+    return `<h3 style="margin-top:10px">${esc(b.name)}</h3><dl class="kv">
+        <dt>Business</dt><dd>${esc(b.sector)}</dd>
+        <dt>Owner</dt><dd>${b.owner ? chip(b.owner) : '—'}${b.gen > 1 ? ` <span class="dim">· generation ${b.gen}</span>` : ''}</dd>
+        ${b.founder && b.founder.id !== b.owner?.id ? `<dt>Founded by</dt><dd>${chip(b.founder)}</dd>` : ''}
+        <dt>Since</dt><dd>${b.founded}</dd>
+        <dt>Staff</dt><dd>${fmt(b.staff)}</dd>
+        <dt>Revenue</dt><dd>${usd(b.revenue)} a year</dd>
+        <dt>Profit</dt><dd>${b.profit < 0 ? `<span class="warn">${usd(b.profit)}</span>` : usd(b.profit)}</dd>
+        <dt>In the bank</dt><dd>${b.cash < 0 ? `<span class="warn">${usd(b.cash)}</span>` : usd(b.cash)}</dd>
+      </dl>`;
   }
 
   function money(p: PersonInfo): string {
@@ -284,6 +328,7 @@ export function initInspector(a: InspectorActions) {
         <dt>Region</dt><dd>${esc(b.region)}</dd>
         <dt>Source</dt><dd>${b.id > 0 ? `<a class="link" href="https://www.openstreetmap.org/way/${b.id}" target="_blank" rel="noreferrer">OSM way ${b.id}</a>` : b.id < -(2 ** 52 + 2 ** 21) ? 'Address register' : 'Overture footprint'}</dd>
       </dl>
+      ${b.biz ? bizBlock(b.biz) : ''}
       ${b.residents.length ? `<h3>Residents</h3><div class="tree"><div class="gen"><div>${chips(b.residents)}</div></div></div>` : ''}
       ${b.workerRefs.length ? `<h3 style="margin-top:10px">Workers</h3><div class="tree"><div class="gen"><div>${chips(b.workerRefs)}</div></div></div>` : ''}`;
   }

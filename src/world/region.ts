@@ -6,6 +6,7 @@
  */
 import type { NameMix } from '../sim/names';
 import type { Econ } from '../sim/economy';
+import type { Gov } from '../sim/gov';
 import type { BBox, RegionState, RoadData } from '../shared/types';
 
 export interface YearStats {
@@ -75,6 +76,13 @@ export class Region {
   sectorWorkers?: Float32Array;
   /** Workers wanted by sector, against the usual share (see economy.sectorNeed). */
   need?: Float32Array;
+
+  /** Home prices and rents against the usual for a town this size (moves with demand). */
+  priceIndex = 1;
+  /** Homes built here since the world began (added to the real buildings when the town loads). */
+  built = 0;
+  /** The town's government (shared by every cell of the town). */
+  gov?: Gov;
 
   stats: YearStats = emptyStats();
   lastYear: YearStats = emptyStats();

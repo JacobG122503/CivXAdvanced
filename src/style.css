@@ -415,3 +415,13 @@ button.primary { background: rgba(80, 225, 255, 0.16); border-color: rgba(80, 22
 .bud-note { font-size: 10.5px; margin: -1px 0 5px 104px; }
 .ht i.neg { background: var(--bad); }
 .rec.rec2 { grid-template-columns: 1fr auto; align-items: center; padding: 6px 10px; }
+
+.trait { display: inline-block; padding: 2px 8px; font-size: 11px; border-radius: 20px; border: 1px solid var(--line); background: rgba(80, 225, 255, 0.07); }
+.series-seg { flex-wrap: wrap; margin: 4px 0 6px; }
+.series-seg button { flex: 0 0 auto; padding: 3px 9px; font-size: 11px; }
+.popchart .grid.zero { stroke: rgba(255, 255, 255, 0.35); }
+.blist { max-height: 320px; overflow-y: auto; }
+.bizrow { padding: 5px 2px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.bizrow .bz-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bizrow .bz-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.bizrow .dim { font-size: 11px; margin-top: 1px; }

@@ -5,6 +5,7 @@
 import type { Sim } from './sim';
 import type { PersonRef, SkipFavs, SkipSummaryMsg, TownRef } from '../shared/messages';
 import { ALIVE, EV } from './registry';
+import { netWorth } from './economy';
 
 export interface Tally {
   births: number;
@@ -20,6 +21,20 @@ export interface Tally {
   layoffs: number;
   homesBought: number;
   evictions: number;
+  /** The wider economy and society. */
+  recessions: number;
+  crashes: number;
+  founded: number;
+  bankrupt: number;
+  elections: number;
+  hospital: number;
+  crimes: number;
+  convictions: number;
+  jailed: number;
+  homesBuilt: number;
+  rentalsBought: number;
+  feuds: number;
+  refused: number;
   deathAgeSum: number;
   deathAgeN: number;
   oldestDeath: { id: number; name: string; age: number } | null;
@@ -27,6 +42,10 @@ export interface Tally {
   girls: Map<string, number>;
   flows: Map<string, number>;
   before: Snapshot;
+  /** Prices, shares and currency reforms when the skip began. */
+  cpi0: number;
+  stock0: number;
+  reforms0: number;
 }
 
 interface Snapshot {
@@ -81,7 +100,7 @@ function moneySnapshot(sim: Sim) {
     if (!p.housed && p.state !== 'MIGRATING') homeless++;
     if (p.lifeStage !== 'ADULT' && p.lifeStage !== 'RETIRED') continue;
     if (p.lastIncome > 0) inc.push(p.lastIncome);
-    wealth.push(p.cash - p.loan);
+    wealth.push(netWorth(sim, p));
     if (today - p.birthDay >= 25 * 365.2425) {
       grown++;
       if (p.edu >= 2) deg++;
@@ -94,8 +113,11 @@ export function startTally(sim: Sim): Tally {
   return {
     births: 0, deaths: 0, couples: 0, weddings: 0, divorces: 0, breakUps: 0, moved: 0, deathAgeSum: 0, deathAgeN: 0, oldestDeath: null,
     graduates: 0, freshmen: 0, promotions: 0, layoffs: 0, homesBought: 0, evictions: 0,
+    recessions: 0, crashes: 0, founded: 0, bankrupt: 0, elections: 0, hospital: 0, crimes: 0, convictions: 0, jailed: 0,
+    homesBuilt: 0, rentalsBought: 0, feuds: 0, refused: 0,
     boys: new Map(), girls: new Map(), flows: new Map(),
     before: snapshot(sim),
+    cpi0: sim.market.cpi, stock0: sim.market.stock, reforms0: sim.market.reforms,
   };
 }
 
@@ -208,6 +230,12 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
       layoffs: t.layoffs,
       homesBought: t.homesBought,
       evictions: t.evictions,
+    },
+    society: {
+      recessions: t.recessions, crashes: t.crashes, founded: t.founded, bankrupt: t.bankrupt, elections: t.elections,
+      hospital: t.hospital, crimes: t.crimes, convictions: t.convictions, jailed: t.jailed, homesBuilt: t.homesBuilt,
+      rentalsBought: t.rentalsBought, feuds: t.feuds, refused: t.refused, inflation: sim.market.cpi / t.cpi0,
+      stocks: sim.market.stock / t.stock0, reforms: sim.market.reforms - t.reforms0,
     },
     deathAge: t.deathAgeN ? t.deathAgeSum / t.deathAgeN : 0,
     oldestDeath: t.oldestDeath,

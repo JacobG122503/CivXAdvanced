@@ -15,6 +15,7 @@ import { DAY, YEAR_DAYS } from '../src/sim/clock';
 import { MODE } from '../src/world/roadGraph';
 import { FLAG } from '../src/sim/registry';
 import { econStats } from '../src/sim/economy';
+import { PHASE_NAMES as PHASE } from '../src/sim/market';
 import type { AnyMsg } from '../src/shared/messages';
 
 const [regionFile, tileFile, yearsArg, seedArg] = process.argv.slice(2);
@@ -128,6 +129,25 @@ for (let y = 1; y <= years; y++) {
         `grads ${tl.graduates}, evictions ${tl.evictions}, bought ${tl.homesBought}, laid off ${tl.layoffs}; food x${r.foodPrice.toFixed(2)} supply ${r.foodSupply.toFixed(2)} care ${r.healthCare.toFixed(2)}`,
     );
     console.log('  jobs: ' + e.jobs.slice(0, 8).map((j) => `${j.title} ${j.count} (${k(j.wage)})`).join(', '));
+    const m = sim.market;
+    let jailed = 0, rec = 0, owners = 0, landlords = 0, friends = 0, sick = 0, inv = 0;
+    for (const p of sim.alive) {
+      if (p.prisonUntil > sim.clock.day) jailed++;
+      if (p.record) rec++;
+      if (p.owns) owners++;
+      if (p.homes) landlords++;
+      if (p.f0 || p.f1 || p.f2 || p.f3) friends++;
+      if (p.health) sick++;
+      if (p.shares > 0) inv++;
+    }
+    const gv = [...sim.govs.values()].sort((a, b) => b.residents - a.residents)[0];
+    console.log(
+      `  society: ${PHASE[m.phase]} g ${(m.growth * 100).toFixed(1)}% infl ${(m.inflation * 100).toFixed(1)}% cpi ${m.cpi.toFixed(2)} stock ${m.stock.toFixed(0)}; ` +
+        `biz ${sim.businesses.size} (owners ${owners}, founded ${tl.founded}, bust ${tl.bankrupt}); landlords ${landlords}; investors ${inv}; friends ${friends}/${sim.alive.length}; ` +
+        `ill ${sick}, hospital ${tl.hospital}; crimes ${tl.crimes}, convicted ${tl.convictions}, jailed now ${jailed}, record ${rec}; govs ${sim.govs.size}` +
+        (gv ? ` (${gv.town}: mayor ${gv.mayor ? sim.reg.name(gv.mayor) : '-'}, tax ${(gv.tax * 100).toFixed(1)}%, q ${gv.q.map((x) => x.toFixed(2)).join('/')})` : '') +
+        `; price idx ${r.priceIndex.toFixed(2)}, built ${r.built}; refused ${tl.refused}`,
+    );
   }
 }
 for (const e of sim.chronicle.slice(-12)) console.log('  chronicle:', e.parts.map((x) => (typeof x === 'number' ? sim.reg.name(x) : x)).join(''));
