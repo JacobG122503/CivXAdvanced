@@ -23,8 +23,11 @@ export const CONFIG = {
    * nearest its middle come first.
    */
   activeBuildings: 700000,
-  /** Background downloads into the cache: neighbours, the view at mid zoom, and nearby towns. */
-  prefetch: { max: 40, townKm: 25, minTownPop: 300 },
+  /**
+   * Background downloads into the cache: every town where people live, neighbours, the view at mid
+   * zoom, and nearby towns, nearest the view first.
+   */
+  prefetch: { max: 600, townKm: 25, minTownPop: 300 },
   /** An ACTIVE region nobody needs any more is demoted after this many real seconds. */
   demoteGraceSec: 6,
 

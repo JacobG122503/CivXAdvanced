@@ -79,6 +79,8 @@ export interface BuildingContext {
   /** OR of the roles of POI nodes inside the footprint. */
   poiRoles: number;
   poiCount: number;
+  /** Every POI inside is a business listing (Overture places), none a mapped shop or office. */
+  poiListedOnly?: boolean;
   /** Official address points belonging to this building (0 if unknown). */
   addresses?: number;
 }
@@ -113,6 +115,12 @@ export function classifyBuilding(t: Tags, areaM2: number, ctx: BuildingContext):
     else if (residential) roles = areaM2 >= (traced ? 45 : 30) ? ROLE.HOME : 0;
     else if (areaM2 >= (traced ? 60 : 40) && areaM2 < 600) roles = ROLE.HOME;
     else if (areaM2 >= 600) roles = ROLE.WORK;
+  }
+  // A business listing in a plain house-sized building: most are run from home (a salon, an
+  // accountant), so it stays a home that also offers a few jobs.
+  const zoned = ctx.landuse === 'commercial' || ctx.landuse === 'retail' || ctx.landuse === 'industrial';
+  if (generic && ctx.poiListedOnly && !rolesFromPoiTags(t) && !(roles & ROLE.HOME) && !zoned && !ctx.inSchoolGrounds && areaM2 < 600) {
+    if (areaM2 >= (residential ? (traced ? 45 : 30) : traced ? 60 : 40)) roles |= ROLE.HOME;
   }
   if (IGNORE_BUILDINGS.has(b) && ctx.poiRoles === 0 && !rolesFromPoiTags(t)) roles = 0;
   if (ctx.inSchoolGrounds && generic && !(roles & ROLE.HOME)) roles |= ROLE.SCHOOL | ROLE.WORK;

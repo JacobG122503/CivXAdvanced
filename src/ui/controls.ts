@@ -164,7 +164,9 @@ export function initControls(a: TimeActions) {
       }
       mode.textContent = c.skip
           ? `skipping ${c.skip.label} · ${Math.floor(c.skip.done * 100)}%`
-          : c.paused
+          : c.loading
+            ? 'loading'
+            : c.paused
             ? 'paused'
             : c.lagging
               ? 'lagging'

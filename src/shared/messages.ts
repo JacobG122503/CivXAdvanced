@@ -30,6 +30,8 @@ export interface ClockMsg {
   /** A year skip in progress. */
   skip: { done: number; years: number; label: string } | null;
   lagging: boolean;
+  /** The camera jumped somewhere and the clock waits while it loads. */
+  loading: boolean;
 }
 
 export interface StatsMsg {

@@ -27,9 +27,13 @@ A fresh launch shows the globe and asks for a start location (search or click th
 that the world saves itself continuously (every 15 s and on quit) and the next launch resumes it.
 **New world** clears it and asks again. **Quit** saves and closes the app.
 
-The first time a region is viewed, its OpenStreetMap data downloads from the public Overpass API,
-usually in a few seconds, and is cached in IndexedDB, so it reopens instantly after that. A slow
-server gets a second one racing it after a few seconds; the first good answer wins.
+The first time a region is viewed, its map downloads from Overture Maps' tile archives on a CDN
+(about a second per town) and is cached in IndexedDB, so it reopens instantly after that. The public
+Overpass API is the fallback if Overture can't be reached.
+
+**Jumping somewhere pauses until it's loaded.** Following someone, Find, a search result or a town
+link flies the camera there and holds the clock (the badge reads "loading") until every region in
+view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly the flight itself.
 
 ## Using it
 
@@ -256,36 +260,42 @@ server gets a second one racing it after a few seconds; the first good answer wi
   green = destination).
 - The side panels slide off the edge with their ‹ › handle and come back the same way.
 
-**Where buildings come from.** Every region merges three sources, so towns that OpenStreetMap
+**Where the map comes from.** Every region merges these sources, so towns that OpenStreetMap
 barely maps still get every house:
 
-1. **OpenStreetMap** (Overpass): roads, shops, schools, parks and buildings with their tags.
+1. **OpenStreetMap**, through Overture's tiles: streets (split at every junction; junctions keep
+   their OSM node ids, so they join the major-road network), land use, school grounds, campuses
+   and parks, and OSM's buildings with their OSM ids. Regions first downloaded from Overpass keep
+   that data, and the two join at shared junctions.
 2. **Overture Maps buildings**: footprints traced from satellite imagery (Microsoft and Google ML
-   building datasets, Esri community buildings) for every building OSM lacks. A footprint that
-   overlaps an OSM building is dropped.
-3. **Official address registers** (Overture addresses: the US DOT National Address Database,
+   building datasets, Esri community buildings) for every building OSM lacks.
+3. **Overture places**: shops, restaurants, offices, clinics, schools and the like (business
+   listings), which give the building they sit in its jobs and its trade. Closed or doubtful
+   listings are left out, and so are businesses that are only run from someone's home; a listing in
+   a plain house leaves it a home with a few jobs.
+4. **Official address registers** (Overture addresses: the US DOT National Address Database,
    OpenAddresses, national registries): an address inside or next to a building names it and sets its
    household count (one per unit). Addresses with no footprint anywhere (often new construction)
    become buildings of their own, one per cluster, a home per unit.
 
 Wilton, Iowa goes from 45 buildings (OSM) to 1,801 buildings with 1,762 households. Overture data
-comes from tile archives read with range requests (a few hundred kB per town); the current release
-is found in Overture's STAC catalog at run time, and everything is cached per region in IndexedDB.
+comes from tile archives read with range requests (a few dozen tiles per town, shared between
+neighbouring towns); the current release is found in Overture's STAC catalog at run time, and
+everything is cached per region in IndexedDB.
 `npx tsx scripts/footprints.ts <lon> <lat>` prints the coverage of any place, source by source.
 
 **Trips** survive a reload: someone driving to another town when the world is saved finishes the
 drive off the map after it reopens, arriving when they would have.
 
-**Loading.** Nothing waits for downloads: there is no loading screen, the clock runs from the
-first second, and a region that is still loading simply fills in when it arrives (a town is usually
-in within 2–5 s, the road network between towns in 10–20 s). People living there carry on
-meanwhile, and people spawned on a town that isn't in yet appear as soon as it is. A saved world
-resumes at once. Six towns download side by side, spread over the public servers, and the roads
-between towns on a lane of their own (also along every drive between towns that they don't reach
-yet); when only one or two are running, a slow request is raced on a second server after a few
-seconds. In the background, the
-loader also downloads the regions around everything active, the cells under a mid-zoom view and
-every town within 25 km into the cache, so zooming out or panning to a nearby town loads from disk.
+**Loading.** Outside a jump nothing waits for downloads: there is no loading screen, and a
+region that is still loading fills in when it arrives (a town in about a second, the road network
+between towns, still from Overpass, in 10–20 s). People living there carry on meanwhile, and people
+spawned on a town that isn't in yet appear as soon as it is. A saved world resumes at once. Six
+towns download side by side, and the roads between towns on a lane of their own (also along every
+drive between towns that they don't reach yet). In the background, four at a time while nothing
+else is loading, the loader also downloads every town where people live, the regions around
+everything active, the cells under a mid-zoom view and every town within 25 km into the cache, so
+going almost anywhere loads from disk.
 
 Headless check (no browser):
 
@@ -309,7 +319,8 @@ person's story and family tree, and the world's records.
 | Tunables (region size, LOD caps, speeds, life and migration rates) | `src/config.ts` |
 | Overpass queries, back-off, IndexedDB cache, OSM tag → role classification, parsing to typed arrays | `src/data/` |
 | Overture buildings + addresses (PMTiles range reads), merging with OSM, address → building | `src/data/overture.ts`, `src/data/parse.ts` |
-| Loader worker: cache → Overpass (raced across mirrors) → Overture, two at a time, regions before tiles | `src/data/loaderWorker.ts` |
+| A region from Overture's tiles as OSM-style elements: streets cut to tiles and re-joined, places → shop/office tags, land use | `src/data/overtureMap.ts` |
+| Loader worker: cache → Overture tiles → Overpass (fallback), regions before tiles, background prefetch | `src/data/loaderWorker.ts` |
 | Street graph (CSR typed arrays, one-way aware, per-mode costs, largest component), stitched across regions by OSM way/node id | `src/world/roadGraph.ts` |
 | Coarse inter-city graph (motorway/trunk/primary, compressed to junctions) | `src/world/interCity.ts` |
 | Regions (UNLOADED / AGGREGATE / ACTIVE), promotion/demotion, place-based and city-based capacity estimates, migration candidates, tile frontier | `src/world/region.ts`, `src/world/regionManager.ts` |
@@ -369,8 +380,9 @@ the seed + person + day). The same seed and actions give the same world, however
 
 ## Attribution
 
-Map data © OpenStreetMap contributors (ODbL). Buildings and addresses © Overture Maps Foundation and
-its sources (Microsoft, Google, Esri, US DOT National Address Database, OpenAddresses); see
+Map data © OpenStreetMap contributors (ODbL). Streets, buildings, places and addresses © Overture
+Maps Foundation and its sources (Meta, Microsoft, Google, Esri, TomTom, US DOT National Address
+Database, OpenAddresses); see
 https://docs.overturemaps.org/attribution/. Imagery © Esri, Maxar, Earthstar Geographics, and the
 GIS User Community. City names, positions and
 populations: GeoNames (geonames.org, CC BY 4.0), via the `all-the-cities` package. Airports:

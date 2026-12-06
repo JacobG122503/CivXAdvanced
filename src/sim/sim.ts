@@ -228,6 +228,11 @@ export class Sim {
   skipLabel = '';
   /** The skip's report is up: the clock waits until it's closed. */
   held = false;
+  /**
+   * The camera jumped somewhere (real ms when it did, 0 = no): the clock waits until everything
+   * there has loaded, so nothing happens on a blank map.
+   */
+  loadHold = 0;
   /** Counts what happens during a year skip, for the summary at the end. */
   tally: Tally | null = null;
   /** The world economy, businesses, town governments, yearly figures, life expectancy by income. */
@@ -1080,7 +1085,7 @@ export class Sim {
       this.advance(this.skipLeft, CONFIG.skipBudgetMs);
       this.skipLeft -= this.clock.t - t0;
       if (this.skipLeft <= 0) this.endSkip();
-    } else if (!this.clock.paused && !this.held) this.advance((realMs / 1000) * this.clock.speed, 12);
+    } else if (!this.clock.paused && !this.held && !this.loadHold) this.advance((realMs / 1000) * this.clock.speed, 12);
     if (!this.isFast()) this.router.process(CONFIG.routeBudgetMs, (job, path) => this.onRoute(job.personId, job.target, path));
   }
 
@@ -1912,6 +1917,7 @@ export class Sim {
       paused: this.clock.paused,
       skip: this.skipLeft > 0 ? { done: 1 - this.skipLeft / this.skipTotal, years: Math.round(this.skipTotal / (365.2425 * DAY)), label: this.skipLabel } : null,
       lagging: this.lagging,
+      loading: this.loadHold > 0,
     };
   }
 
@@ -4261,6 +4267,7 @@ export class Sim {
   newWorld(center: [number, number], seed = CONFIG.seed) {
     this.reset(seed);
     this.held = false;
+    this.loadHold = 0;
     this.started = true;
     // Nobody lives here yet, so nothing waits for the map: the clock starts now (the real date and
     // time) and streets and buildings fill in as they arrive.
@@ -4326,6 +4333,9 @@ export class Sim {
       }
       case 'summaryClosed':
         this.held = false;
+        break;
+      case 'waitForMap':
+        if (this.started) this.loadHold = performance.now();
         break;
       case 'cancelSkip':
         this.endSkip();

@@ -111,5 +111,7 @@ export async function idbClear(store: string): Promise<void> {
 
 export const regionKey = (id: number) => `${CACHE_VERSION}:region:${id}`;
 export const tileKey = (id: number) => `${CACHE_VERSION}:tile:${id}`;
+/** A whole region from Overture's tiles (streets, buildings, places, land use, addresses). */
+export const mapKey = (id: number) => `${CACHE_VERSION}:map:${id}`;
 /** Overture footprints for a region (buildings OSM lacks). */
 export const footprintKey = (id: number) => `${CACHE_VERSION}:footprints:${id}`;

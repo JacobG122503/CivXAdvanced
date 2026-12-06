@@ -279,14 +279,14 @@ export function parseRegion(
   const schoolGrid = new PolyGrid(0.005);
   const campusGrid = new PolyGrid(0.005);
   const schoolAreas: Poly[] = [];
-  const pois: { x: number; y: number; roles: number; name?: string; sector: number }[] = [];
+  const pois: { x: number; y: number; roles: number; name?: string; sector: number; listed: boolean }[] = [];
 
   for (const e of elements) {
     if (e.type === 'node') {
       const n = e as OsmNode;
       if (n.tags && (n.tags.shop || n.tags.amenity || n.tags.office || n.tags.tourism || n.tags.leisure || n.tags.craft)) {
         const roles = rolesFromPoiTags(n.tags);
-        if (roles) pois.push({ x: n.lon, y: n.lat, roles, name: n.tags.name, sector: sectorFromTags(n.tags) });
+        if (roles) pois.push({ x: n.lon, y: n.lat, roles, name: n.tags.name, sector: sectorFromTags(n.tags), listed: n.tags.source === 'overture' });
       }
       continue;
     }
@@ -369,9 +369,12 @@ export function parseRegion(
   const poiCount = new Map<number, number>();
   const poiName = new Map<number, string>();
   const poiSector = new Map<number, number>();
+  /** Buildings with a mapped shop or office inside (not only business listings). */
+  const poiMapped = new Set<number>();
   for (const poi of pois) {
     const b = bGrid.find(poi.x, poi.y);
     if (!b) continue;
+    if (!poi.listed) poiMapped.add(b.id);
     // The most telling shop or office inside wins (a hospital over the café in its lobby).
     if (poi.sector && (!poiSector.has(b.id) || SECTOR_RANK[poi.sector] > SECTOR_RANK[poiSector.get(b.id)!])) poiSector.set(b.id, poi.sector);
     poiRoles.set(b.id, (poiRoles.get(b.id) ?? 0) | poi.roles);
@@ -421,6 +424,7 @@ export function parseRegion(
       poiSector: poiSector.get(p.id) ?? 0,
       poiRoles: poiRoles.get(p.id) ?? 0,
       poiCount: poiCount.get(p.id) ?? 0,
+      poiListedOnly: poiCount.has(p.id) && !poiMapped.has(p.id),
       addresses: addr.count.get(p.id) ?? 0,
     });
     const t = p.tags;

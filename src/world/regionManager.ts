@@ -287,6 +287,22 @@ export class RegionManager {
     return want;
   }
 
+  /**
+   * After a jump the clock waits until the camera has arrived and every region wanted there is in
+   * (or its download failed and waits for a retry).
+   */
+  private releaseHold(want: Set<number>, nowMs: number) {
+    const s = this.sim;
+    if (!s.loadHold) return;
+    const t = nowMs - s.loadHold;
+    if (t < 2500) return;
+    for (const id of want) {
+      const r = this.map.get(id);
+      if (!r?.detail && !((this.failed.get(id) ?? 0) > nowMs) && t < 180000) return;
+    }
+    s.loadHold = 0;
+  }
+
   /** Buildings a region holds when loaded (a guess until it has been). */
   private cost(id: number) {
     const r = this.map.get(id);
@@ -337,6 +353,7 @@ export class RegionManager {
       }
     }
     this.sim.deactivateRegions(drop);
+    this.releaseHold(want, nowMs);
     this.frontier();
     if (nowMs >= this.nextPrefetch) {
       this.nextPrefetch = nowMs + 4000;
@@ -373,6 +390,11 @@ export class RegionManager {
     }
     const P = CONFIG.prefetch;
     for (const r of this.map.values()) {
+      // Every town where people live: going to anyone there loads from disk.
+      if (r.occHomes > 0 || r.residents > 0) {
+        add(r.id);
+        continue;
+      }
       if (r.placePop < P.minTownPop) continue;
       for (const [x, y] of anchors)
         if (fastDist(x, y, r.placeLng, r.placeLat) <= P.townKm * 1000) {

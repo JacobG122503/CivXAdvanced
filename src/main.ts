@@ -41,6 +41,11 @@ let saveWaiters: (() => void)[] = [];
 let pendingCamera: { center: [number, number]; zoom: number } | null = null;
 const loading = new Map<string, string>();
 const send = (m: AnyMsg, transfer: Transferable[] = []) => sim.postMessage(m, transfer);
+/** Take the camera somewhere new; the clock waits there until it has loaded. */
+function jump(to: { center: [number, number]; zoom: number; duration: number }) {
+  map.flyTo(to);
+  send({ type: 'waitForMap' });
+}
 
 // ---------------------------------------------------------------- UI pieces
 
@@ -97,7 +102,7 @@ const inspector = initInspector({
     tree.open(id);
   },
   pin: (id, pinned) => send({ type: 'pin', id, pinned }),
-  flyTo: (pos, zoom) => map.flyTo({ center: pos, zoom: zoom ?? map.getZoom(), duration: 1200 }),
+  flyTo: (pos, zoom) => jump({ center: pos, zoom: zoom ?? map.getZoom(), duration: 1200 }),
   close: () => select(null),
   setKind: (id, kind) => {
     buildingEdits[id] = kind;
@@ -120,7 +125,7 @@ function findPerson(id: number, pos: [number, number] | null) {
   const at: [number, number] | null = i >= 0 && rs.snapshot ? [rs.snapshot.pos[i * 2], rs.snapshot.pos[i * 2 + 1]] : pos;
   if (at) {
     flyingUntil = performance.now() + 1700;
-    map.flyTo({ center: at, zoom: Math.max(16.5, map.getZoom()), duration: 1600 });
+    jump({ center: at, zoom: Math.max(16.5, map.getZoom()), duration: 1600 });
   }
 }
 /** While flying to someone, following doesn't pull the camera. */
@@ -145,7 +150,7 @@ const world = initWorld({
   selectPerson: (id) => select({ kind: 'person', id }),
   selectRegion: (id) => select({ kind: 'region', id }),
   selectBuilding: (id) => select({ kind: 'building', id }),
-  flyTo: (pos) => map.flyTo({ center: pos, zoom: Math.max(12, map.getZoom()), duration: 1600 }),
+  flyTo: (pos) => jump({ center: pos, zoom: Math.max(12, map.getZoom()), duration: 1600 }),
   searchPeople: (q) => people.search(q),
 });
 
@@ -288,7 +293,7 @@ drawLegend();
 
 // World buttons.
 document.getElementById('overview')!.onclick = () => worldOverview(map, rs.regionMsg);
-document.getElementById('go-start')!.onclick = () => worldStart && map.flyTo({ center: worldStart, zoom: CONFIG.startZoom, duration: 1500 });
+document.getElementById('go-start')!.onclick = () => worldStart && jump({ center: worldStart, zoom: CONFIG.startZoom, duration: 1500 });
 document.getElementById('quit')!.onclick = () => window.close();
 document.getElementById('new-world')!.onclick = () =>
   modal('Clear world?', '', [
@@ -311,7 +316,7 @@ search.onkeydown = async (e) => {
       const b = document.createElement('button');
       b.textContent = it.display_name;
       b.onclick = () => {
-        map.flyTo({ center: [+it.lon, +it.lat], zoom: CONFIG.activateZoom + 0.5, duration: 2000 });
+        jump({ center: [+it.lon, +it.lat], zoom: CONFIG.activateZoom + 0.5, duration: 2000 });
         results.innerHTML = '';
       };
       results.appendChild(b);
