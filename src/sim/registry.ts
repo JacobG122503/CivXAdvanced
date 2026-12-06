@@ -87,6 +87,8 @@ export const EV = {
   KILLED: 36,
   /** Was killed by someone; arg = their id. */
   MURDERED: 37,
+  /** Quit their job. */
+  QUIT: 38,
 } as const;
 
 type Int32Col = 'birth' | 'death' | 'mother' | 'father' | 'partner' | 'first' | 'last' | 'bornIn' | 'diedIn' | 'kidHead' | 'nextM' | 'nextF' | 'evHead';

@@ -644,4 +644,33 @@ export interface SkipFavs {
   }[];
 }
 
+/** One setting an action asks for. */
+export interface DebugParam {
+  key: string;
+  label: string;
+  type: 'num' | 'text' | 'select' | 'bool' | 'person' | 'building';
+  value?: number | string | boolean;
+  /** For a person already chosen: their name. */
+  valueLabel?: string;
+  options?: [number | string, string][];
+  min?: number;
+  max?: number;
+  step?: number;
+}
+export interface DebugAction {
+  id: string;
+  label: string;
+  params?: DebugParam[];
+  danger?: boolean;
+}
+/** Everything that can be done to a person, building or town. */
+export interface DebugMenuMsg {
+  type: 'debugMenu';
+  target: 'person' | 'building' | 'town';
+  id: number;
+  title: string;
+  sub: string;
+  groups: { name: string; actions: DebugAction[] }[];
+}
+
 export type AnyMsg = { type: string; [k: string]: any };

@@ -129,7 +129,7 @@ export function openBusiness(sim: Sim, owner: Person | undefined, sector: number
   return b;
 }
 
-function shut(sim: Sim, b: Business) {
+export function shut(sim: Sim, b: Business) {
   // Kept until the next yearly round has told its staff.
   b.closed = true;
   b.fire = 1;

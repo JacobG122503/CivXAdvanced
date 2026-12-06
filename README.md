@@ -39,7 +39,7 @@ view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly 
 
 - **Time**: a new world starts at the real local date and time (shown in 12-hour time), and the clock
   runs at once while the map fills in. The speed field takes any multiplier (1 = real time):
-  click it, type, Enter. `↑`/`↓` in the field, or `+`/`-` on the map, double or halve it; space pauses.
+  click it, type, Enter (a saved world always opens at 1×). `↑`/`↓` in the field, or `+`/`-` on the map, double or halve it; space pauses.
   **Skip** opens a box for how far to jump (any mix of years, months, weeks, days and hours; a
   month on from the 31st lands on the month's last day) and jumps there as fast as the machine allows: life (ageing, births, deaths,
   pairing, migration, school, work and money) runs on day steps with everyone at home: people off
@@ -110,23 +110,39 @@ view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly 
   mortgage left; family savings), their family as clickable names, and their life story (born, moved
   out, partnered, married, divorced or split up, name changes, jobs, college, degrees, promotions,
   lost jobs, homes bought, mortgages paid off, evictions, inheritances, children, moves with the
-  reason for each, losses, death). **Kill** (click twice)
-  ends a life on the spot. The
+  reason for each, losses, death). The
   dead keep a full panel too. ★ marks people you spawned. **Find** flies to them wherever they are and
   follows them (their town loads if it isn't loaded); **Follow** locks the camera on them. A region's
   panel shows its state and country, population, capacity, births and deaths, in/out migration, its biggest
   families, an age pyramid and growth; **Town details** opens the whole town. A building's panel lists
   its residents and workers.
+- **Debug** (a button on every person, building and town panel): a panel of everything the
+  simulation can do, done now, each with its settings (a person is chosen by searching anyone, a
+  building by clicking it on the map; dangerous actions ask twice). *Person*: kill; set age, sex,
+  name, character, aptitude, health conditions; fall ill (any illness) or leave hospital; get together
+  with, marry, split up or divorce, have a baby (18+), make or end friendships; move to a named town
+  ("Springfield, Illinois"), move away, move into a building or in with someone, leave the family
+  home, be evicted or put on the street, own or sell their home; find a job, work at a building,
+  quit, be fired, be promoted, set job title, pay and experience; start a degree, graduate, drop out,
+  set education; open or close a business; set savings, student loan and shares, or give money;
+  commit any crime (with a chosen victim, 14+ or 18+ as in life, caught or not), go to prison, be
+  released, set convictions; become mayor. *Building*: set type or remove, add homes, spawn people
+  in it, move someone in, hire someone, evict everyone, fire everyone, send pupils away, open or
+  close a business there, set its money. *Town*: move in families, spawn people, build homes, a crime
+  wave, an outbreak of an illness, hold an election, set the mayor, local tax, budget and treasury;
+  and the world economy: boom, steady or recession, a stock market crash, inflation.
 - **Family tree** (from a person's panel): everyone they descend from, as far back as the world goes,
   above them (each person's parents right above them, however many ancestors there are); everyone
   descended from them below, branches packed as tightly as they fit; siblings and partners beside.
-  Every person is linked: children hang from their parents' bar, partners who can't sit side by side
-  are joined by a dashed pink arc, and where two lines of the family meet in one ancestor (cousins
-  marrying), a dashed grey arc leads to where that ancestor is drawn. ★ = spawned, ♥ = favourite, border
+  Someone with several partners sits between them (the first two right beside them, any more joined
+  by a bracket underneath); each couple's children hang from that couple's line, every family on a
+  line of its own. Where two lines of the family meet (relatives who had children together), the
+  people drawn far apart get a tag naming the other ("♥ partner", "Father: …"); close by, a dashed
+  arc. ★ = spawned, ♥ = favourite, border
   colour = sex, faded = died. Drag to pan, scroll to zoom (far out, spawned people
   show as gold blocks). Click anyone to see their full panel; double-click to put them at the centre
   of the tree (**Back** returns).
-- **Favourites** (♡ in a person's panel; ♥ in the top bar or `F` opens the list): each favourite
+- **Favourites** (♡ in a person's panel; ♥ in the top bar or `F` opens the list; a click anywhere else closes it): each favourite
   shows what they're doing and where; click to fly to them and follow. Their news (babies,
   grandchildren, partners, moves, deaths, 100th birthdays) pops up as it happens, with clickable names.
   The same list's search box finds anyone who ever lived by name.

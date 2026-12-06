@@ -333,12 +333,30 @@ function victimFor(sim: Sim, p: Person, o: Offence): Person | undefined {
   return any;
 }
 
-function commit(sim: Sim, p: Person, o: Offence) {
+/** Offence names, in table order (for choosing one by hand). */
+export const OFFENCES = O.map((o) => o.name);
+/** Whether an offence needs a victim, and how old they must be. */
+export const victimAge = (i: number) => (O[i]?.victim ? (O[i].victim!.adult ? 18 : 14) : 0);
+
+/** Someone commits offence `i` now; a victim and whether they're caught can be chosen. Returns what happened. */
+export function commitCrime(sim: Sim, p: Person, i: number, victim?: Person, caught?: boolean): string {
+  const o = O[i];
+  if (!o) return 'No such crime';
+  const before = p.record, jail = p.prisonUntil;
+  const v = o.victim ? victim ?? victimFor(sim, p, o) : undefined;
+  if (o.victim && !v) return 'Nobody around to do it to';
+  commit(sim, p, o, v, caught);
+  if (p.prisonUntil > jail) return `${p.name}: ${o.name}, caught and sent to prison`;
+  if (p.record > before) return `${p.name}: ${o.name}, caught and convicted`;
+  return `${p.name}: ${o.name}, not caught`;
+}
+
+function commit(sim: Sim, p: Person, o: Offence, chosen?: Person, caught?: boolean) {
   const rng = sim.rng;
   const today = sim.clock.day;
   const r = sim.regions.get(p.regionId);
   const e = econOf(sim, r);
-  const victim = o.victim ? victimFor(sim, p, o) : undefined;
+  const victim = o.victim ? chosen ?? victimFor(sim, p, o) : undefined;
   // A crime that needs someone to happen to doesn't happen without one.
   if (o.victim && !victim) return;
   const what = sim.reg.str(o.name);
@@ -366,8 +384,9 @@ function commit(sim: Sim, p: Person, o: Offence) {
   } else sim.reg.event(p.id, today, EV.CRIME, what);
 
   // Caught? Better-funded police clear more.
-  if (!rng.chance(Math.min(1, o.clear * (0.8 + 0.2 * govQ(r, AREA.POLICE))))) return;
-  if (!rng.chance(o.convict)) return;
+  if (caught === false) return;
+  if (caught == null && !rng.chance(Math.min(1, o.clear * (0.8 + 0.2 * govQ(r, AREA.POLICE))))) return;
+  if (caught == null && !rng.chance(o.convict)) return;
   p.record++;
   if (sim.tally) sim.tally.convictions++;
   // Repeat offenders get time more often, and longer.
@@ -386,10 +405,10 @@ function commit(sim: Sim, p: Person, o: Offence) {
   imprison(sim, p, m, `${sentence(m)} for ${o.name}`, o.name);
 }
 
-const sentence = (m: number) => (m >= 24 ? `${Math.round(m / 12)} years` : `${m} month${m === 1 ? '' : 's'}`);
+export const sentence = (m: number) => (m >= 24 ? `${Math.round(m / 12)} years` : `${m} month${m === 1 ? '' : 's'}`);
 
 /** Off to prison for `months`: the job goes. */
-function imprison(sim: Sim, p: Person, months: number, text: string, what: string) {
+export function imprison(sim: Sim, p: Person, months: number, text: string, what: string) {
   const today = sim.clock.day;
   p.prisonUntil = today + Math.round(months * 30.44);
   sim.reg.event(p.id, today, EV.PRISON, sim.reg.str(text));

@@ -10,12 +10,13 @@ import { idbDelete, idbGet, idbPut, SAVE_STORE } from './data/cache';
 import { buffersOf } from './data/parse';
 import { createMap, setLabels } from './render/map';
 import { KIND_COLORS, RenderState, STAGE_COLORS, STATE_COLORS } from './render/layers';
-import type { AnyMsg, ClockMsg, FamilyTreeMsg, FavoriteEntry, PeopleMsg, PersonRef, PlaceStatsMsg, RegionsMsg, SkipSummaryMsg, SnapshotMsg, StatsMsg, WorldStatsMsg } from './shared/messages';
+import type { AnyMsg, ClockMsg, DebugMenuMsg, FamilyTreeMsg, FavoriteEntry, PeopleMsg, PersonRef, PlaceStatsMsg, RegionsMsg, SkipSummaryMsg, SnapshotMsg, StatsMsg, WorldStatsMsg } from './shared/messages';
 import { KIND_NAMES } from './shared/types';
 import { initControls } from './ui/controls';
 import { initHud } from './ui/hud';
 import { initSummary } from './ui/summary';
 import { initInspector, type Selection } from './ui/inspector';
+import { initDebug } from './ui/debug';
 import { initDocks, initSpawn } from './ui/spawn';
 import { worldOverview } from './ui/worldview';
 import { initTree } from './ui/tree';
@@ -86,13 +87,7 @@ const inspector = initInspector({
   },
   find: (id, pos) => findPerson(id, pos),
   favorite: (id, on) => send({ type: 'favorite', id, on }),
-  kill: (id) => {
-    if (followId === id) {
-      followId = null;
-      send({ type: 'follow', id: null });
-    }
-    send({ type: 'kill', id });
-  },
+  debug: (target, id) => debugPanel.open(target, id),
   place: (id) => {
     tree.close();
     world.openPlace('town', id);
@@ -104,17 +99,46 @@ const inspector = initInspector({
   pin: (id, pinned) => send({ type: 'pin', id, pinned }),
   flyTo: (pos, zoom) => jump({ center: pos, zoom: zoom ?? map.getZoom(), duration: 1200 }),
   close: () => select(null),
-  setKind: (id, kind) => {
-    buildingEdits[id] = kind;
-    localStorage.setItem(EDITS_KEY, JSON.stringify(buildingEdits));
-    loader.postMessage({ type: 'edits', edits: buildingEdits });
-    rs.setBuildingKind(id, kind);
-    send({ type: 'setKind', id, kind });
-    if (kind === 255) select(null);
-    dirty = true;
-  },
+  setKind: (id, kind) => setKind(id, kind),
 });
 loader.postMessage({ type: 'edits', edits: buildingEdits });
+
+/** Correct a building's type (255 removes it), remembered for later loads. */
+function setKind(id: number, kind: number) {
+  buildingEdits[id] = kind;
+  localStorage.setItem(EDITS_KEY, JSON.stringify(buildingEdits));
+  loader.postMessage({ type: 'edits', edits: buildingEdits });
+  rs.setBuildingKind(id, kind);
+  send({ type: 'setKind', id, kind });
+  if (kind === 255) select(null);
+  dirty = true;
+}
+
+/** Waiting for a building to be clicked, for the debug panel. */
+let pickBuilding: ((id: number, label: string) => void) | null = null;
+const debugPanel = initDebug({
+  request: (target, id) => send({ type: 'debugMenu', target, id }),
+  run: (target, id, action, args) => {
+    // Building types are the player's corrections, kept across loads.
+    if (target === 'building' && (action === 'kind' || action === 'remove')) {
+      setKind(id, action === 'remove' ? 255 : +(args.kind as number));
+      if (action === 'remove') debugPanel.close();
+      else send({ type: 'debugMenu', target, id });
+      return;
+    }
+    if (target === 'person' && action === 'kill' && followId === id) {
+      followId = null;
+      inspector.setFollowed(null);
+      send({ type: 'follow', id: null });
+    }
+    send({ type: 'debug', target, id, action, args });
+  },
+  search: (q, seq) => send({ type: 'searchPeople', q, seq }),
+  pickBuilding: (done) => {
+    pickBuilding = done;
+    toast('Click a building');
+  },
+});
 
 /** Follow someone and go to them: where they are on the map, or where their day has them. */
 function findPerson(id: number, pos: [number, number] | null) {
@@ -484,7 +508,15 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
       people.favorites(m.list as FavoriteEntry[]);
       break;
     case 'people':
-      people.results(m as PeopleMsg);
+      if (m.seq < 0) debugPanel.people(m as PeopleMsg);
+      else people.results(m as PeopleMsg);
+      break;
+    case 'debugMenu':
+      debugPanel.show(m as DebugMenuMsg);
+      break;
+    case 'debugDone':
+      toast(m.text, m.ok ? 'info' : 'warn', 3500);
+      debugPanel.done(m as never);
       break;
     case 'placeStats':
       world.place(m as PlaceStatsMsg);
@@ -635,6 +667,14 @@ map.on('click', (e) => {
   if (layerId.startsWith('bld-') && info) {
     const g = rs.regions.get(+layerId.slice(4));
     if (g && rs.toggles.kinds[g.p.bKind[info.index]]) buildingId = g.p.bIds[info.index];
+  }
+  if (pickBuilding) {
+    if (buildingId == null) return toast('Click a building', 'info', 2000);
+    const done = pickBuilding;
+    pickBuilding = null;
+    const g = rs.regions.get(+layerId.slice(4));
+    done(buildingId, g ? KIND_NAMES[g.p.bKind[info!.index]] ?? 'Building' : 'Building');
+    return;
   }
   if (spawn.on) {
     send({ type: 'spawn', lng: ll[0], lat: ll[1], buildingId, ...spawn.options() });

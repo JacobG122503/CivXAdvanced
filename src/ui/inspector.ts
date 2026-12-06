@@ -22,7 +22,8 @@ export interface InspectorActions {
   find(id: number, pos: [number, number] | null): void;
   favorite(id: number, on: boolean): void;
   tree(id: number): void;
-  kill(id: number): void;
+  /** The debug menu for a person, building or town (a region). */
+  debug(target: 'person' | 'building' | 'town', id: number): void;
   /** The full view of a region's town. */
   place(regionId: number): void;
   pin(id: number, pinned: boolean): void;
@@ -80,20 +81,7 @@ export function initInspector(a: InspectorActions) {
       t.textContent = on ? '♥' : '♡';
     } else if (t.dataset.action === 'tree') a.tree(+t.dataset.id!);
     else if (t.dataset.action === 'place') a.place(+t.dataset.id!);
-    else if (t.dataset.action === 'kill') {
-      // Two clicks: the first asks.
-      if (t.dataset.armed === '1') a.kill(+t.dataset.id!);
-      else {
-        t.dataset.armed = '1';
-        t.textContent = 'Sure?';
-        t.classList.add('armed');
-        setTimeout(() => {
-          t.dataset.armed = '0';
-          t.textContent = 'Kill';
-          t.classList.remove('armed');
-        }, 3000);
-      }
-    }
+    else if (t.dataset.action === 'debug') a.debug(t.dataset.target as 'person', +t.dataset.id!);
     else if (t.dataset.action === 'fold') {
       const k = t.dataset.key!;
       if (folded.has(k)) folded.delete(k);
@@ -140,7 +128,7 @@ export function initInspector(a: InspectorActions) {
     const btns = `<div class="btns">
         ${p.alive ? `<button data-action="find" data-id="${p.id}">Find</button><button data-action="follow" data-id="${p.id}" class="${followed === p.id ? 'on' : ''}">${followed === p.id ? 'Unfollow' : 'Follow'}</button>` : ''}
         <button data-action="tree" data-id="${p.id}">Family tree</button>
-        ${p.alive ? `<button class="kill" data-action="kill" data-id="${p.id}">Kill</button>` : ''}
+        <button class="dbg" data-action="debug" data-target="person" data-id="${p.id}">Debug</button>
       </div>`;
 
     const today = p.birthdayIn != null && p.birthdayIn >= 365 && p.ageDays > 0;
@@ -307,6 +295,7 @@ export function initInspector(a: InspectorActions) {
         <button data-action="place" data-id="${r.id}" class="primary">Town details</button>
         <button data-action="pin" data-id="${r.id}" data-pinned="${r.pinned ? 1 : 0}" class="${r.pinned ? 'on' : ''}">${r.pinned ? 'Unpin' : 'Pin'}</button>
         <button data-action="fly" data-pos="${JSON.stringify([(r.bbox[0] + r.bbox[2]) / 2, (r.bbox[1] + r.bbox[3]) / 2])}" data-zoom="14.5">Zoom in</button>
+        <button class="dbg" data-action="debug" data-target="town" data-id="${r.id}">Debug</button>
       </div>
       ${r.history.length > 1 ? `<h3 style="margin-top:12px">Population by year</h3>${sparkline(r.history)}` : ''}
       ${r.pop ? `<h3 style="margin-top:12px">Ages ♂ / ♀</h3><div class="pyramid">${rows.join('')}</div>` : ''}`;
@@ -328,6 +317,7 @@ export function initInspector(a: InspectorActions) {
         <dt>Region</dt><dd>${esc(b.region)}</dd>
         <dt>Source</dt><dd>${b.id > 0 ? `<a class="link" href="https://www.openstreetmap.org/way/${b.id}" target="_blank" rel="noreferrer">OSM way ${b.id}</a>` : b.id < -(2 ** 52 + 2 ** 21) ? 'Address register' : 'Overture footprint'}</dd>
       </dl>
+      <div class="btns"><button class="dbg" data-action="debug" data-target="building" data-id="${b.id}">Debug</button></div>
       ${b.biz ? bizBlock(b.biz) : ''}
       ${b.residents.length ? `<h3>Residents</h3><div class="tree"><div class="gen"><div>${chips(b.residents)}</div></div></div>` : ''}
       ${b.workerRefs.length ? `<h3 style="margin-top:10px">Workers</h3><div class="tree"><div class="gen"><div>${chips(b.workerRefs)}</div></div></div>` : ''}`;

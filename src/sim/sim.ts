@@ -24,7 +24,8 @@ import { GridIndex } from '../world/spatialIndex';
 import { Clock, DAY, YEAR_DAYS } from './clock';
 import { BINS, familiesFromCohort, placeFamilies } from './families';
 import { Household } from './household';
-import { die, ensureAssignments, lifeCheck, movingUnit } from './lifecycle';
+import { ensureAssignments, lifeCheck, movingUnit } from './lifecycle';
+import { debugMenu, debugRun } from './debug';
 import { arriveHousehold, beginMigration, checkTransit, relocate, transitPos, whyText, WHY } from './migration';
 import { familyName, firstName, namesAt, pickPool, surnameFor, type NameMix } from './names';
 import { Person, stageFor } from './person';
@@ -204,7 +205,7 @@ export class Sim {
   popMilestone = 0;
   /** Unpartnered adults by region, for pairing (rebuilt by the census). */
   private singles = new Map<number, Person[]>();
-  private singlesStale = true;
+  singlesStale = true;
   /** Households on a trip off the map (long moves, moves while skipping or out of view). */
   transit: Household[] = [];
   /** Totals from the last census. */
@@ -2268,6 +2269,7 @@ export class Sim {
         text = `Left ${at ? reg.strings[at] : 'college'} without finishing`;
       } else if (e.kind === EV.PROMOTED) text = `Promoted to ${reg.strings[e.arg].toLowerCase()}`;
       else if (e.kind === EV.LAID_OFF) text = e.arg ? `Lost their job (${reg.strings[e.arg]})` : 'Lost their job';
+      else if (e.kind === EV.QUIT) text = 'Quit their job';
       else if (e.kind === EV.FOUNDED) text = `Opened ${reg.strings[e.arg]}`;
       else if (e.kind === EV.BANKRUPT) text = `${reg.strings[e.arg]} went bust`;
       else if (e.kind === EV.TOOK_OVER) text = `Took over the family business, ${reg.strings[e.arg]}`;
@@ -4005,8 +4007,8 @@ export class Sim {
       } else arriveHousehold(this, hh);
     }
     for (let i = 1; i < this.reg.size; i++) if (this.reg.has(i, FLAG.FAVORITE)) this.favs.add(i);
-    // Older saves kept an index into the old speed buttons.
-    this.setSpeed(s.speed ?? [1, 2, 5, 10, 50, 100][s.speedIndex ?? 0] ?? CONFIG.speed.default);
+    // A loaded world starts at normal speed, whatever it was saved at.
+    this.setSpeed(CONFIG.speed.default);
     this.singlesStale = true;
     this.census(true);
     townEconomy(this);
@@ -4413,15 +4415,20 @@ export class Sim {
       case 'favorite':
         this.setFavorite(m.id, !!m.on);
         break;
-      case 'kill': {
-        const p = this.persons.get(m.id);
-        if (p) {
-          die(this, p);
-          this.singlesStale = true;
-          this.census(false);
-          const info = this.personInfo(m.id);
-          if (info) this.post(info);
-        }
+      case 'debugMenu': {
+        const menu = debugMenu(this, m.target, +m.id);
+        if (menu) this.post(menu);
+        break;
+      }
+      case 'debug': {
+        const text = debugRun(this, m.target, +m.id, String(m.action), m.args ?? {});
+        const ok = !text.startsWith('!');
+        this.post({ type: 'debugDone', ok, text: ok ? text : text.slice(1), target: m.target, id: m.id, action: m.action });
+        const menu = debugMenu(this, m.target, +m.id);
+        if (menu) this.post(menu);
+        const info = m.target === 'person' ? this.personInfo(+m.id) : m.target === 'building' ? this.buildingInfo(+m.id) : this.regionInfo(+m.id);
+        if (info) this.post(info);
+        this.postStats();
         break;
       }
       case 'favorites':

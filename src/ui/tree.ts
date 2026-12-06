@@ -14,6 +14,8 @@ export interface Placed {
   n: TreeNode;
   x: number;
   y: number;
+  /** Links to people drawn far off in the tree (a partner, a parent, a child), named on the box. */
+  tags?: { text: string; kind: 1 | 2 }[];
 }
 
 /**
@@ -104,6 +106,26 @@ export function layout(msg: FamilyTreeMsg): Map<number, Placed> {
     const stack = [root.id];
     while (stack.length) for (const k of nodes.get(stack.pop()!)?.kids ?? []) if (!isDesc.has(k) && nodes.has(k)) isDesc.add(k), stack.push(k);
   }
+  // A descendant's unit: them with the partners they had children with (earliest first) and their
+  // latest partner, alternating left and right of them so the first two sit right beside them.
+  const units = new Map<number, number[]>();
+  const unit = (id: number) => {
+    let out = units.get(id);
+    if (out) return out;
+    const n = nodes.get(id)!;
+    const ps: number[] = [];
+    const add = (p: number) => {
+      if (p && nodes.has(p) && !isDesc.has(p) && !ps.includes(p)) ps.push(p);
+    };
+    const kids = n.kids.map((k) => nodes.get(k)).filter((c): c is TreeNode => !!c).sort((a, b) => a.born - b.born);
+    for (const c of kids) add(c.mother === id ? c.father : c.mother);
+    add(n.partner);
+    out = [id];
+    ps.forEach((p, i) => (i % 2 ? out!.unshift(p) : out!.push(p)));
+    // With one partner, the person on the left.
+    units.set(id, out);
+    return out;
+  };
   // Each child hangs under the first parent that reaches it.
   const claimed = new Set<number>([root.id]);
   const under = new Map<number, number[]>();
@@ -112,8 +134,14 @@ export function layout(msg: FamilyTreeMsg): Map<number, Placed> {
     while (stack.length) {
       const x = stack.pop()!;
       const mine: number[] = [];
-      // Oldest first, left to right.
-      const ks = [...nodes.get(x)!.kids].filter((k) => nodes.has(k)).sort((a, b) => nodes.get(a)!.born - nodes.get(b)!.born);
+      // By family (the other parent, in the order the partners sit), then oldest first.
+      const u = unit(x);
+      const side = (k: number) => {
+        const c = nodes.get(k)!;
+        const i = u.indexOf(c.mother === x ? c.father : c.mother);
+        return i < 0 ? u.indexOf(x) : i;
+      };
+      const ks = [...nodes.get(x)!.kids].filter((k) => nodes.has(k)).sort((a, b) => side(a) - side(b) || nodes.get(a)!.born - nodes.get(b)!.born);
       for (const k of ks) {
         if (claimed.has(k)) continue;
         claimed.add(k);
@@ -123,30 +151,13 @@ export function layout(msg: FamilyTreeMsg): Map<number, Placed> {
       for (const k of mine) stack.push(k);
     }
   }
-  // A descendant's unit: them, then the partners they had children with, then their latest partner.
-  const units = new Map<number, number[]>();
-  const unit = (id: number) => {
-    let out = units.get(id);
-    if (out) return out;
-    const n = nodes.get(id)!;
-    out = [id];
-    const add = (p: number) => {
-      if (p && nodes.has(p) && !isDesc.has(p) && !out!.includes(p)) out!.push(p);
-    };
-    for (const k of n.kids) {
-      const c = nodes.get(k);
-      if (c) add(c.mother === id ? c.father : c.mother);
-    }
-    add(n.partner);
-    units.set(id, out);
-    return out;
-  };
   const downOff = tidy(root.id, (x) => under.get(x) ?? [], (x) => unit(x).length * SLOT);
   // Top-down: a unit's centre, its members side by side.
   const rootUnit = unit(root.id);
   const rootX = 0;
   {
-    const centre0 = rootX + ((rootUnit.length - 1) * SLOT) / 2;
+    // The root sits at rootX, its partners either side.
+    const centre0 = rootX + ((rootUnit.length - 1) / 2 - rootUnit.indexOf(root.id)) * SLOT;
     const stack: [number, number, number][] = [[root.id, centre0, 0]];
     while (stack.length) {
       const [x, cx, row] = stack.pop()!;
@@ -202,8 +213,9 @@ export function layout(msg: FamilyTreeMsg): Map<number, Placed> {
     }
   }
 
-  // Siblings to the root's left, the nearest in age closest, each with their partner beside them.
-  let left = rootX - SLOT;
+  // Siblings to the left of the root (and partners beside it), the nearest in age closest, each
+  // with their partner beside them.
+  let left = rootX - (rootUnit.indexOf(root.id) + 1) * SLOT;
   const sibs = msg.nodes
     .filter((n) => n.id !== root.id && !pos.has(n.id) && ((root.mother && n.mother === root.mother) || (root.father && n.father === root.father)))
     .sort((a, b) => b.born - a.born);
@@ -264,6 +276,14 @@ export function edges(pos: Map<number, Placed>): Edge[] {
     }
     out.push({ pts, kind, x0, y0: kind ? y0 - ROW * 0.45 : y0, x1, y1 });
   };
+  for (const p of pos.values()) p.tags = undefined;
+  /** Two people too far apart for a line: a tag on each box names the other. */
+  const far = (a: Placed, b: Placed) => Math.abs(a.x - b.x) > SLOT * 3.5 || Math.abs(a.y - b.y) > ROW * 2.5;
+  const tag = (p: Placed, text: string, kind: 1 | 2) => {
+    const t = (p.tags ??= []);
+    if (!t.some((x) => x.text === text)) t.push({ text, kind });
+  };
+  const nm = (p: Placed) => `${p.n.first} ${p.n.last}`;
   // Rows in x order: two people are side by side when nobody sits between them.
   const rows = new Map<number, Placed[]>();
   for (const p of pos.values()) {
@@ -277,15 +297,44 @@ export function edges(pos: Map<number, Placed>): Edge[] {
     r.forEach((p, i) => index.set(p.n.id, i));
   }
   const adjacent = (a: Placed, b: Placed) => a.y === b.y && Math.abs(index.get(a.n.id)! - index.get(b.n.id)!) === 1;
-  // Couples: a bar between them when side by side, else a dashed arc.
-  const done = new Set<string>();
+  /**
+   * Lines that run along a row's gap at one of a few heights, so ones that overlap sideways never
+   * merge: the lowest free height for the span [x0, x1] in the band `band`.
+   */
+  const lanes = new Map<string, [number, number][][]>();
+  const lane = (band: string, x0: number, x1: number, max: number) => {
+    let ls = lanes.get(band);
+    if (!ls) lanes.set(band, (ls = []));
+    for (let i = 0; i < max; i++) {
+      const l = (ls[i] ??= []);
+      if (l.every(([a, b]) => x1 < a - 6 || x0 > b + 6)) {
+        l.push([x0, x1]);
+        return i;
+      }
+    }
+    return max - 1;
+  };
+  // Couples: a bar between them when side by side; on the same row but apart, a bracket under the
+  // people between them; on different rows, a dashed arc. Their children hang from the middle.
+  const anchor = new Map<string, [number, number]>();
+  const seen = new Set<string>();
+  const pairKey = (a: number, b: number) => (a < b ? `${a}-${b}` : `${b}-${a}`);
   const couple = (a: Placed, b: Placed) => {
+    const k = pairKey(a.n.id, b.n.id);
+    if (seen.has(k)) return;
+    seen.add(k);
     const [l, r] = a.x < b.x ? [a, b] : [b, a];
-    const k = `${l.n.id}-${r.n.id}`;
-    if (done.has(k)) return;
-    done.add(k);
-    if (adjacent(l, r)) add([l.x + W / 2, l.y, r.x - W / 2, r.y]);
-    else add([l.x, l.y - H / 2, r.x, r.y - H / 2], 1);
+    if (adjacent(l, r)) {
+      add([l.x + W / 2, l.y, r.x - W / 2, r.y]);
+      anchor.set(k, [(l.x + r.x) / 2, l.y]);
+    } else if (l.y === r.y) {
+      const y = l.y + H / 2 + 9 + 7 * lane(`c${l.y}`, l.x, r.x, 3);
+      add([l.x, l.y + H / 2, l.x, y, r.x, y, r.x, r.y + H / 2]);
+      anchor.set(k, [(l.x + r.x) / 2, y]);
+    } else if (far(l, r)) {
+      tag(l, `♥ ${nm(r)}`, 1);
+      tag(r, `♥ ${nm(l)}`, 1);
+    } else add([l.x, l.y - H / 2, r.x, r.y - H / 2], 1);
   };
   for (const p of pos.values()) {
     const partner = pos.get(p.n.partner);
@@ -296,20 +345,44 @@ export function edges(pos: Map<number, Placed>): Edge[] {
       if (o) couple(p, o);
     }
   }
-  // Children: from the middle of their parents' bar (or from each parent), down and across.
+  // Children, by family: down from where their parents meet (or the one parent shown) to a line of
+  // its own just above them, then to each child.
+  const families = new Map<string, { ax: number; ay: number; kids: Placed[] }>();
   for (const c of pos.values()) {
     const m = pos.get(c.n.mother), f = pos.get(c.n.father);
-    const link = (ax: number, ay: number) => {
-      const top = c.y - H / 2;
-      if (ay < top - 4) {
-        const mid = Math.max(ay, c.y - ROW / 2);
-        add(ax === c.x ? [ax, ay, c.x, top] : [ax, ay, ax, mid, c.x, mid, c.x, top]);
-      } else add([ax, ay - H / 2, c.x, top], 2);
-    };
-    if (m && f && adjacent(m, f)) link((m.x + f.x) / 2, m.y);
+    const from: [string, number, number][] = [];
+    const both = m && f ? anchor.get(pairKey(m.n.id, f.n.id)) : undefined;
+    if (both) from.push([pairKey(m!.n.id, f!.n.id), both[0], both[1]]);
     else {
-      if (m) link(m.x, m.y + H / 2);
-      if (f) link(f.x, f.y + H / 2);
+      if (m) from.push([`${m.n.id}`, m.x, m.y + H / 2]);
+      if (f) from.push([`${f.n.id}`, f.x, f.y + H / 2]);
+    }
+    for (const [k, ax, ay] of from) {
+      if (ay >= c.y - H / 2 - 4) {
+        // A parent drawn level with or below the child (two lines of the family meet).
+        const par = k.includes('-') ? null : pos.get(+k);
+        if (par && far(par, c)) {
+          tag(c, `${par.n.sex === 'F' ? 'Mother' : 'Father'}: ${nm(par)}`, 2);
+          tag(par, `${c.n.sex === 'F' ? 'Daughter' : 'Son'}: ${nm(c)}`, 2);
+        } else add([ax, ay - H / 2, c.x, c.y - H / 2], 2);
+        continue;
+      }
+      const key = `${k}@${c.y}`;
+      let fam = families.get(key);
+      if (!fam) families.set(key, (fam = { ax, ay, kids: [] }));
+      fam.kids.push(c);
+    }
+  }
+  for (const [key, fam] of families) {
+    const top = fam.kids[0].y - H / 2;
+    let x0 = fam.ax, x1 = fam.ax;
+    for (const c of fam.kids) (x0 = Math.min(x0, c.x)), (x1 = Math.max(x1, c.x));
+    const single = fam.kids.length === 1 && fam.kids[0].x === fam.ax;
+    const y = single ? top : top - 9 - 7 * lane(`k${key.slice(key.indexOf('@'))}`, x0, x1, 3);
+    add([fam.ax, fam.ay, fam.ax, y]);
+    if (!single) {
+      add([x0, y, x1, y]);
+      for (const c of fam.kids) add([c.x, y, c.x, top]);
     }
   }
   return out;
@@ -365,8 +438,8 @@ export function initTree(a: TreeActions) {
       for (let i = 2; i < q.length; i += 2) ctx.lineTo(q[i], q[i + 1]);
     }
     ctx.stroke();
-    // Partners who couldn't sit side by side (pink), and parents shown elsewhere because two lines of
-    // the family meet in them (grey): dashed arcs over the top.
+    // Partners on different rows (pink), and parents shown elsewhere because two lines of the
+    // family meet in them (grey): dashed arcs over the top.
     ctx.setLineDash([6 / s, 5 / s]);
     for (const kind of [1, 2]) {
       ctx.strokeStyle = kind === 1 ? 'rgba(255, 140, 190, 0.5)' : 'rgba(160, 185, 220, 0.4)';
@@ -438,6 +511,23 @@ export function initTree(a: TreeActions) {
         ctx.textAlign = 'right';
         ctx.fillText(`G${n.gen}`, x + W - 10, y + 35);
         ctx.textAlign = 'left';
+        // Someone drawn far off: a tag over the bottom edge names them.
+        if (p.tags) {
+          ctx.font = '600 10.5px ui-sans-serif, -apple-system, sans-serif';
+          const text = fit(p.tags.map((t) => t.text).join(' · '), W - 16);
+          const tw = ctx.measureText(text).width + 12;
+          ctx.beginPath();
+          ctx.roundRect(p.x - tw / 2, y + H - 7, tw, 15, 7);
+          ctx.fillStyle = 'rgba(16, 24, 40, 0.98)';
+          ctx.fill();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = p.tags[0].kind === 1 ? 'rgba(255, 140, 190, 0.7)' : 'rgba(160, 185, 220, 0.6)';
+          ctx.stroke();
+          ctx.fillStyle = p.tags[0].kind === 1 ? '#ffb3d1' : '#c4d2e6';
+          ctx.textAlign = 'center';
+          ctx.fillText(text, p.x, y + H + 0.5);
+          ctx.textAlign = 'left';
+        }
       }
     }
     ctx.globalAlpha = 1;

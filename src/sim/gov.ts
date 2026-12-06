@@ -99,7 +99,7 @@ function standing(p: Person, friends: number): number {
 }
 
 /** What a mayor wants: tax and spending by character. */
-function platform(sim: Sim, g: Gov, p: Person) {
+export function platform(sim: Sim, g: Gov, p: Person) {
   const rng = sim.rng;
   let tax = 0.02 + (rng.next() - 0.5) * 0.008;
   const s = [0.3, 0.28, 0.24, 0.18];

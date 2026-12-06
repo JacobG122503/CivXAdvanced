@@ -353,7 +353,7 @@ function tryPair(sim: Sim, p: Person, age: number) {
   }
 }
 
-function pair(sim: Sim, a: Person, b: Person) {
+export function pair(sim: Sim, a: Person, b: Person) {
   a.partnerId = b.id;
   b.partnerId = a.id;
   sim.reg.setPartners(a.id, b.id);
@@ -394,7 +394,7 @@ function moveIn(sim: Sim, a: Person, b: Person) {
   }
 }
 
-function birth(sim: Sim, mother: Person, father: Person) {
+export function birth(sim: Sim, mother: Person, father: Person) {
   const rng = sim.rng;
   const sex = rng.chance(0.51) ? 'M' : 'F';
   const hh = sim.households.get(mother.householdId!)!;
@@ -500,7 +500,7 @@ function couple(sim: Sim, p: Person, age: number, months: number) {
   if (!married && age >= 18 && qa >= 18 && rng.chance(per(L.marry[years < 1 ? 0 : years < 5 ? 1 : 2], months))) marry(sim, p, q);
 }
 
-function marry(sim: Sim, wife: Person, husband: Person) {
+export function marry(sim: Sim, wife: Person, husband: Person) {
   const reg = sim.reg, today = sim.clock.day;
   reg.set(wife.id, FLAG.MARRIED, true);
   reg.set(husband.id, FLAG.MARRIED, true);
@@ -515,7 +515,7 @@ function marry(sim: Sim, wife: Person, husband: Person) {
   sim.onMarried(wife, husband);
 }
 
-function setLast(sim: Sim, p: Person, last: string) {
+export function setLast(sim: Sim, p: Person, last: string) {
   sim.reg.event(p.id, sim.clock.day, EV.NAME, sim.reg.str(p.last));
   sim.reg.rename(p.id, p.first, last);
   p.last = last;

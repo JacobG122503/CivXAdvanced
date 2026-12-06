@@ -54,7 +54,7 @@ export function unfriend(p: Person, id: number) {
   for (let i = 0; i < 4; i++) if (friendAt(p, i) === id) setFriend(p, i, 0, 0);
 }
 
-function befriend(a: Person, b: Person, kind: number) {
+export function befriend(a: Person, b: Person, kind: number) {
   if (a === b || isFriend(a, b.id) || friendCount(a) >= 4 || friendCount(b) >= 4) return;
   addTo(a, b.id, kind);
   addTo(b, a.id, kind);

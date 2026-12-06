@@ -14,7 +14,7 @@ import type { Sim } from './sim';
 export const HEALTH = { CHRONIC: 1, DISABLED: 2 } as const;
 
 /** Illnesses: name, from what age, yearly chance at 70 (scaled down for the young), days in hospital, chance of a lasting condition, of a disability. */
-const ILLS: [string, number, number, number, number, number][] = [
+export const ILLS: [string, number, number, number, number, number][] = [
   ['pneumonia', 0, 0.012, 6, 0, 0],
   ['a broken leg', 5, 0.006, 4, 0, 0.03],
   ['a car crash', 16, 0.004, 9, 0.05, 0.12],

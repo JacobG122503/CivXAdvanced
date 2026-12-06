@@ -94,6 +94,10 @@ export function initPeoplePanel(a: PeopleActions) {
     }
   }
   btn.onclick = () => set(!open);
+  // Any click elsewhere (another button, the map, a panel) closes it.
+  document.addEventListener('pointerdown', (e) => {
+    if (open && !(e.target as HTMLElement).closest('#people, #people-btn')) set(false);
+  }, true);
   window.addEventListener('keydown', (e) => {
     if ((e.target as HTMLElement).closest('input, select, textarea') || e.metaKey || e.ctrlKey) return;
     if (e.key === 'f') set(!open);

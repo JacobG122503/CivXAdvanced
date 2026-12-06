@@ -445,6 +445,19 @@ export function startJob(sim: Sim, p: Person, sector: number, quiet = false) {
   p.raiseDay = sim.clock.day;
 }
 
+/** One rung up the ladder of someone's trade (false at the top). */
+export function promote(sim: Sim, p: Person): boolean {
+  if (p.occ < 0) return false;
+  const lad = LADDER[JOBS[p.occ][1]];
+  const up = lad?.[JOBS[p.occ][2] + 1];
+  if (!up?.length) return false;
+  p.occ = up[sim.rng.int(up.length)];
+  p.wage = Math.max(p.wage, wageFor(sim, p, p.occ, econOf(sim, sim.regions.get(p.regionId))));
+  if (p.wage > p.peak) p.peak = p.wage;
+  sim.reg.event(p.id, sim.clock.day, EV.PROMOTED, sim.reg.str(JOBS[p.occ][0]));
+  return true;
+}
+
 export const jobTitle = (occ: number) => (occ >= 0 && occ < JOBS.length ? JOBS[occ][0] : '');
 export const working = (p: Person) => p.workId != null || p.workPending;
 
@@ -543,7 +556,7 @@ function parentsEdu(sim: Sim, p: Person): number {
 }
 
 /** Start a degree: at a university near home if there is one, else a college town (moving there if young and free). */
-function enroll(sim: Sim, p: Person, level: number) {
+export function enroll(sim: Sim, p: Person, level: number) {
   const today = sim.clock.day;
   p.study = level;
   p.studyEnd = today + Math.round(STUDY_YEARS[level] * YEAR_DAYS);
@@ -560,7 +573,7 @@ function enroll(sim: Sim, p: Person, level: number) {
   else p.schoolPending = true;
 }
 
-function stopStudy(sim: Sim, p: Person) {
+export function stopStudy(sim: Sim, p: Person) {
   p.study = 0;
   p.studyAt = 0;
   if (p.schoolId != null) sim.setSchool(p, null);
