@@ -22,6 +22,8 @@ export interface Leg {
   t: number;
   /** Where they wait, for the panels. */
   at?: string;
+  /** A drive off the road network we know: not drawn. */
+  hidden?: boolean;
 }
 export interface Plan {
   mode: number;
@@ -254,7 +256,7 @@ function partsKm(l: Leg & { km?: number[] }): number[] {
 }
 
 /** Where a trip is `f` (0-1) of the way through its time: position, heading, how, and where they wait. */
-export function planPos(plan: Plan, f: number): { pos: LL; heading: number; how: number; at?: string } {
+export function planPos(plan: Plan, f: number): { pos: LL; heading: number; how: number; at?: string; hidden?: boolean } {
   let t = Math.max(0, Math.min(1, f)) * plan.total;
   for (const l of plan.legs) {
     if (t > l.t && l !== plan.legs[plan.legs.length - 1]) {
@@ -272,7 +274,7 @@ export function planPos(plan: Plan, f: number): { pos: LL; heading: number; how:
     const a = l.pts[i], b = l.pts[i + 1] ?? a;
     const h = km[i] > 0 ? d / km[i] : 0;
     const pos = l.how === HOW.ROAD ? ([a[0] + (b[0] - a[0]) * h, a[1] + (b[1] - a[1]) * h] as LL) : alongGreatCircle(a[0], a[1], b[0], b[1], h);
-    return { pos, heading: bearing(pos[0], pos[1], b[0], b[1]), how: l.how };
+    return { pos, heading: bearing(pos[0], pos[1], b[0], b[1]), how: l.how, hidden: l.hidden };
   }
   const last = plan.legs[plan.legs.length - 1];
   return { pos: last.pts[last.pts.length - 1], heading: 0, how: HOW.ROAD };

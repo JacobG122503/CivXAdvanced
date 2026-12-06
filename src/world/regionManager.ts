@@ -267,21 +267,6 @@ export class RegionManager {
   update(nowMs: number) {
     if (!this.sim.started) return;
     const want = this.desired();
-    const land = this.sim.land;
-    if (land) {
-      // A world built from scratch: every cell's buildings and streets are at hand.
-      for (const id of want) {
-        const r = this.getOrCreate(id);
-        r.lastWanted = nowMs;
-        if (!r.detail) {
-          land.activate(r);
-          this.activeChanged();
-        }
-      }
-      for (const r of this.map.values())
-        if (r.state === 'ACTIVE' && !want.has(r.id) && nowMs - r.lastWanted > CONFIG.demoteGraceSec * 1000) this.sim.deactivateRegion(r);
-      return;
-    }
     for (const id of want) {
       const r = this.getOrCreate(id);
       r.lastWanted = nowMs;

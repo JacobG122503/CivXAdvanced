@@ -28,7 +28,7 @@ export interface ClockMsg {
   speed: number;
   paused: boolean;
   /** A year skip in progress. */
-  skip: { done: number; years: number } | null;
+  skip: { done: number; years: number; label: string } | null;
   lagging: boolean;
 }
 
@@ -551,6 +551,8 @@ export interface SkipSummaryMsg {
   from: string;
   to: string;
   years: number;
+  /** What the skip covered ("2 years and 3 months"). */
+  label?: string;
   world: [number, number];
   individuals: [number, number];
   households: [number, number];

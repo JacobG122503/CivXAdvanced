@@ -70,14 +70,7 @@ interface RegionGfx {
   p: RegionRenderPayload;
   colors: Uint8Array;
   roadColors: Uint8Array;
-  /** A world built from scratch: per-vertex heights, street widths (m) and field colours. */
-  heights?: Float32Array;
-  roadWidths?: Float32Array;
-  groundColors?: Uint8Array;
 }
-
-/** Street widths in metres by class (scratch worlds draw them to scale). */
-const ROAD_WIDTH = (cls: number) => (cls <= 7 ? 10 : cls <= 9 ? 12 : 8);
 
 export class RenderState {
   regions = new Map<number, RegionGfx>();
@@ -105,27 +98,15 @@ export class RenderState {
   zoom = 15;
   /** The chosen start point while picking where a world begins. */
   pick: [number, number] | null = null;
-  /** A world built from scratch: buildings in 3D and true colours, streets to scale. */
-  scratch = false;
   private version = 0;
 
   addRegion(p: RegionRenderPayload) {
     const roadColors = new Uint8Array((p.roadCoords.length / 2) * 4);
     for (let w = 0; w < p.roadCount; w++) {
-      const c = p.roadColor ? (Array.from(p.roadColor.subarray(w * 4, w * 4 + 4)) as RGBA) : ROAD_COLOR(p.roadClass[w]);
+      const c = ROAD_COLOR(p.roadClass[w]);
       for (let v = p.roadStart[w]; v < p.roadStart[w + 1]; v++) roadColors.set(c, v * 4);
     }
-    const g: RegionGfx = { p, colors: this.buildingColors(p), roadColors };
-    if (p.bHeight) {
-      g.heights = new Float32Array(p.bStart[p.bCount]);
-      for (let i = 0; i < p.bCount; i++) g.heights.fill(p.bHeight[i], p.bStart[i], p.bStart[i + 1]);
-      g.roadWidths = new Float32Array(p.roadCoords.length / 2);
-      for (let w = 0; w < p.roadCount; w++) g.roadWidths.fill(ROAD_WIDTH(p.roadClass[w]), p.roadStart[w], p.roadStart[w + 1]);
-      const gn = p.gCount ?? 0;
-      g.groundColors = new Uint8Array((gn ? p.gStart![gn] : 0) * 4);
-      for (let i = 0; i < gn; i++) for (let v = p.gStart![i]; v < p.gStart![i + 1]; v++) g.groundColors.set(p.gColor!.subarray(i * 4, i * 4 + 4), v * 4);
-    }
-    this.regions.set(p.regionId, g);
+    this.regions.set(p.regionId, { p, colors: this.buildingColors(p), roadColors });
     this.version++;
   }
   removeRegion(id: number) {
@@ -147,8 +128,7 @@ export class RenderState {
     const c = new Uint8Array(p.bStart[p.bCount] * 4);
     for (let i = 0; i < p.bCount; i++) {
       const k = p.bKind[i];
-      const own = p.bColor ? (Array.from(p.bColor.subarray(i * 4, i * 4 + 4)) as RGBA) : KIND_COLORS[k];
-      const col = this.toggles.kinds[k] ? own : ([0, 0, 0, 0] as RGBA);
+      const col = this.toggles.kinds[k] ? KIND_COLORS[k] : ([0, 0, 0, 0] as RGBA);
       for (let v = p.bStart[i]; v < p.bStart[i + 1]; v++) c.set(col, v * 4);
     }
     return c;
@@ -255,90 +235,25 @@ export class RenderState {
     const out: Layer[] = [];
     const v = this.version;
 
-    // Inter-city network (a world built from scratch: every street, until the towns' own take over).
-    if (t.interCity && this.zoom < (this.scratch ? 12.5 : 13.5)) {
+    // Inter-city network.
+    if (t.interCity && this.zoom < 13.5) {
       for (const tile of this.tiles.values()) {
         out.push(
           new PathLayer({
             id: `ic-${tile.tileId}`,
             data: { length: tile.count, startIndices: tile.start.subarray(0, tile.count), attributes: { getPath: { value: tile.coords, size: 2 } } },
             _pathType: 'open',
-            getColor: this.scratch ? [70, 66, 60, 200] : [255, 130, 60, 150],
-            getWidth: this.scratch ? 1.2 : 1.6,
+            getColor: [255, 130, 60, 150],
+            getWidth: 1.6,
             widthUnits: 'pixels',
           } as never),
         );
       }
     }
 
-    // Fields, under everything else.
-    for (const [rid, g] of this.regions) {
-      const p = g.p;
-      if (!g.groundColors || !p.gCount || !lod.buildings) continue;
-      out.push(
-        new SolidPolygonLayer({
-          id: `gnd-${rid}`,
-          data: {
-            length: p.gCount,
-            startIndices: p.gStart!.subarray(0, p.gCount),
-            attributes: { getPolygon: { value: p.gCoords, size: 2 }, getFillColor: { value: g.groundColors, size: 4, normalized: true } },
-          },
-          _normalize: false,
-          updateTriggers: { getFillColor: v },
-        } as never),
-      );
-    }
-    // Streets drawn to scale, under the buildings.
-    for (const [rid, g] of this.regions) {
-      const p = g.p;
-      if (!g.roadWidths || !t.roads || !lod.roads) continue;
-      out.push(
-        new PathLayer({
-          id: `road-${rid}`,
-          data: {
-            length: p.roadCount,
-            startIndices: p.roadStart.subarray(0, p.roadCount),
-            attributes: {
-              getPath: { value: p.roadCoords, size: 2 },
-              getColor: { value: g.roadColors, size: 4, normalized: true },
-              getWidth: { value: g.roadWidths, size: 1 },
-            },
-          },
-          _pathType: 'open',
-          widthUnits: 'meters',
-          widthMinPixels: 1.5,
-          jointRounded: true,
-          capRounded: true,
-        } as never),
-      );
-    }
-
     // Buildings and streets of ACTIVE regions.
     for (const [rid, g] of this.regions) {
       const p = g.p;
-      if (g.heights) {
-        out.push(
-          new SolidPolygonLayer({
-            id: `bld-${rid}`,
-            data: {
-              length: p.bCount,
-              startIndices: p.bStart.subarray(0, p.bCount),
-              attributes: {
-                getPolygon: { value: p.bCoords, size: 2 },
-                getFillColor: { value: g.colors, size: 4, normalized: true },
-                getElevation: { value: g.heights, size: 1 },
-              },
-            },
-            _normalize: false,
-            extruded: true,
-            material: { ambient: 0.55, diffuse: 0.55, shininess: 12, specularColor: [40, 40, 40] },
-            pickable: true,
-            visible: lod.buildings,
-            updateTriggers: { getFillColor: v },
-          } as never),
-        );
-        continue;
-      }
       out.push(
         new SolidPolygonLayer({
           id: `bld-${rid}`,
@@ -564,9 +479,8 @@ export class RenderState {
         );
       }
     }
-    // Airports and ports: the big ones from far out, every airport closer in, codes when near (a world
-    // built from scratch has none).
-    if (!this.scratch && this.zoom >= 3.5 && this.zoom < 13) {
+    // Airports and ports: the big ones from far out, every airport closer in, codes when near.
+    if (this.zoom >= 3.5 && this.zoom < 13) {
       const v = vehicleAtlas();
       const airports = this.zoom >= 6.5 ? airportList : BIG_AIRPORTS;
       const sz = this.zoom >= 8 ? 15 : 11;

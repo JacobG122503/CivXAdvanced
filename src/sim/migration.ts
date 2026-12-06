@@ -14,18 +14,17 @@
 import { CONFIG } from '../config';
 import { DAY } from './clock';
 import { fastDist, haversine } from '../shared/geo';
-import { joinPaths, straightPath, type Path } from '../path/router';
+import { joinPaths, type Path } from '../path/router';
 import { MODE } from '../world/roadGraph';
 import { EV, FLAG } from './registry';
 import type { Region } from '../world/region';
 import type { Household } from './household';
 import { movingUnit, split } from './lifecycle';
 import { canAfford, econOf, EDU, startJob as econStart } from './economy';
-import { chooseMode, HOW, makePlan, MODE as TRAVEL, planPos } from './travel';
+import { chooseMode, HOW, makePlan, MODE as TRAVEL, planPos, type Plan } from './travel';
 import { joinBusiness } from './business';
 import type { Person } from './person';
 import type { Sim } from './sim';
-import { TRAIT } from './traits';
 
 const M = CONFIG.migration;
 const NEAR_KM = 40;
@@ -150,7 +149,6 @@ function pickBand(sim: Sim, unit: Person[], pressured: boolean): Band {
 
 /** Where a household leaving `from` goes; null if nowhere suitable was found. */
 export function chooseDestination(sim: Sim, from: Region, unit: Person[], pressured: boolean, why = 0): Region | null {
-  if (sim.land) return scratchDestination(sim, from, unit, why);
   const g = sim.gaz;
   const lng = from.placeLng, lat = from.placeLat;
   // Work and city life draw people to big places; retirement to small ones.
@@ -201,27 +199,6 @@ export function chooseDestination(sim: Sim, from: Region, unit: Person[], pressu
     if (dest && dest !== from && dest.vacancy >= 1 && letIn(sim, from, dest, unit, why)) return dest;
   }
   return null;
-}
-
-/**
- * A world built from scratch: a town with room nearby, or (now and then, more for the adventurous,
- * the young and anyone with nowhere else to go) a new town of their own.
- */
-function scratchDestination(sim: Sim, from: Region, unit: Person[], why: number): Region | null {
-  const lead = unit[0];
-  const cands = pullWeights(sim, from);
-  let odds = 0.015;
-  if (lead.traits & TRAIT.ADVENTUROUS) odds *= 3;
-  if (lead.traits & TRAIT.HOMEBODY) odds *= 0.3;
-  if (why === WHY.FRESH || why === WHY.HOME || why === WHY.WORK) odds *= 2;
-  if (lead.ageYears(sim.clock.day) >= 55) odds *= 0.3;
-  if (!cands.length) odds = Math.max(odds, 0.12);
-  if (sim.rng.chance(Math.min(1, odds))) {
-    const r = sim.land!.foundFor(unit, from);
-    if (r) return r;
-  }
-  const pick = weighted(sim, cands);
-  return pick && pick.r !== from && pick.r.vacancy >= 1 ? pick.r : null;
 }
 
 /**
@@ -359,7 +336,7 @@ export function relocate(sim: Sim, units: Person[][], from: Region, origin: [num
       ws.push({ city: i, w: Math.pow(homes, 0.85) * Math.exp(-km / 40) * 0.5 * border, left: Math.floor(homes) });
     });
   }
-  const paths = new Map<number, Path>();
+  const paths = new Map<number, Path | null>();
   let i = 0;
   for (; i < units.length; i++) {
     let total = 0;
@@ -379,8 +356,8 @@ export function relocate(sim: Sim, units: Person[][], from: Region, origin: [num
     if (!target) break;
     let path = paths.get(target.id);
     const km = fastDist(origin[0], origin[1], target.placeLng, target.placeLat) / 1000;
-    if (!path && !sim.isFast() && km < 250) paths.set(target.id, (path = planTrip(sim, origin, [target.placeLng, target.placeLat], target)));
-    beginMigration(sim, units[i], target, path, sim.rng.range(0, 3600));
+    if (path === undefined && !sim.isFast() && km < 250) paths.set(target.id, (path = planTrip(sim, origin, [target.placeLng, target.placeLat], target)));
+    beginMigration(sim, units[i], target, path ?? undefined, sim.rng.range(0, 3600));
   }
   return units.slice(i);
 }
@@ -420,7 +397,32 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
   // Decided overnight (the daily round of life events): they set off some time the next day.
   const tod = sim.now % DAY;
   if (!delay && !sim.isFast() && tod < 6 * 3600) delay = (7 + sim.rng.next() * 11) * 3600 - tod;
-  if (sim.isFast() || lead.aslot < 0 || km > 250) {
+  // On screen and within driving range: driven on the map, along the streets and roads, when they
+  // connect all the way (else the trip happens off the map, like a longer one).
+  let path: Path | null = null;
+  let dest: [number, number] = [target.placeLng, target.placeLat];
+  if (!(sim.isFast() || lead.aslot < 0 || km > 250)) {
+    if (target.state === 'ACTIVE' && target.detail) {
+      const c = target.center;
+      const home = sim.findHome(c, 4000, target.id) ?? sim.findHome(c, 30000, target.id);
+      if (home) {
+        home.reserved++;
+        sim.touchFree(home);
+        hh.reservedHome = home.id;
+        dest = home.pos;
+      }
+    }
+    path = shared ?? planTrip(sim, [lead.x, lead.y], dest, target);
+    if (!path && hh.reservedHome != null) {
+      const home = sim.buildings.get(hh.reservedHome);
+      if (home) {
+        home.reserved = Math.max(0, home.reserved - 1);
+        sim.touchFree(home);
+      }
+      hh.reservedHome = null;
+    }
+  }
+  if (!path) {
     hh.departAt = sim.now + delay;
     hh.fromLng = lead.x;
     hh.fromLat = lead.y;
@@ -429,7 +431,7 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
     const fare = tripCost(km, TRAVEL.PLANE) * unit.length * ea.cost;
     let cash = 0;
     for (const m of unit) cash += Math.max(0, m.cash);
-    hh.mode = sim.land ? TRAVEL.CAR : chooseMode(hh.id, km, ea.code, eb.code, [lead.x, lead.y], [target.placeLng, target.placeLat], cash < fare);
+    hh.mode = chooseMode(hh.id, km, ea.code, eb.code, [lead.x, lead.y], [target.placeLng, target.placeLat], cash < fare);
     hh.plan = null;
     const cost = tripCost(km, hh.mode) * unit.length * ea.cost;
     for (const m of unit) if (m.lifeStage === 'ADULT' || m.lifeStage === 'RETIRED') {
@@ -437,7 +439,7 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
       break;
     }
     // Skipping years, the exact route doesn't matter: just how long it takes.
-    if (!sim.isFast()) hh.plan = makePlan(hh.mode, [lead.x, lead.y], [target.placeLng, target.placeLat]);
+    if (!sim.isFast()) hh.plan = roadPlan(sim, makePlan(hh.mode, [lead.x, lead.y], [target.placeLng, target.placeLat]));
     hh.arriveAt = hh.departAt + (hh.plan ? hh.plan.total : travelSeconds(km, hh.mode));
     for (const m of unit) {
       m.state = 'MIGRATING';
@@ -451,18 +453,6 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
     sim.transit.push(hh);
     return;
   }
-  let dest: [number, number] = [target.placeLng, target.placeLat];
-  if (target.state === 'ACTIVE' && target.detail) {
-    const c = target.center;
-    const home = sim.findHome(c, 4000, target.id) ?? sim.findHome(c, 30000, target.id);
-    if (home) {
-      home.reserved++;
-      sim.touchFree(home);
-      hh.reservedHome = home.id;
-      dest = home.pos;
-    }
-  }
-  const path = shared ?? planTrip(sim, [lead.x, lead.y], dest, target);
   for (const m of unit) {
     m.state = 'MIGRATING';
     m.at = null;
@@ -477,38 +467,106 @@ export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?
   }
 }
 
-/** Long trip: local streets -> inter-city on-ramp -> major roads -> off-ramp -> local streets. */
-export function planTrip(sim: Sim, from: [number, number], to: [number, number], target: Region): Path {
-  const ic = sim.interCity;
-  const direct = fastDist(from[0], from[1], to[0], to[1]);
-  if (direct < 4000) return localPath(sim, from, to, target.state === 'ACTIVE');
-  let coarse: Path | null = null;
-  let a = -1, b = -1;
-  if (ic.nodeCount) {
-    a = ic.nearestNode(from[0], from[1], 15000);
-    b = ic.nearestNode(to[0], to[1], 15000);
-    if (a >= 0 && b >= 0 && a !== b) coarse = ic.route(a, b);
-  }
-  if (!coarse) return localPath(sim, from, to, target.state === 'ACTIVE');
-  const onRamp: [number, number] = [ic.lng[a], ic.lat[a]];
-  const offRamp: [number, number] = [ic.lng[b], ic.lat[b]];
-  const leg1 = localPath(sim, from, onRamp, true);
-  const leg3 = localPath(sim, offRamp, to, target.state === 'ACTIVE');
-  return joinPaths([leg1, coarse, leg3], 15);
-}
-
-/** Street route when both ends are on the loaded graph, otherwise a straight drive. */
-function localPath(sim: Sim, from: [number, number], to: [number, number], onGraph: boolean): Path {
+/**
+ * A move driven on the map, entirely on roads: along the streets on screen when they reach the new
+ * home; else the streets to a junction of the major roads, those roads to near the new town, and
+ * (when the new town is on screen too) its streets to the door. Each part starts exactly where the
+ * last one ended. Null when the roads don't connect: then the move happens off the map.
+ */
+export function planTrip(sim: Sim, from: [number, number], to: [number, number], target: Region): Path | null {
   const g = sim.router.graph;
-  if (g && onGraph) {
-    const s = g.nearestNode(from[0], from[1], 400);
-    const d = g.nearestNode(to[0], to[1], 400);
-    if (s >= 0 && d >= 0) {
-      const p = sim.router.route(from, s, d, to, MODE.DRIVE);
-      if (p) return p;
+  if (!g || !g.nodeCount) return null;
+  const onTarget = target.state === 'ACTIVE' && target.detail;
+  if (onTarget) {
+    const p = streetRoute(sim, from, to);
+    if (p) return p;
+  }
+  const ic = sim.interCity;
+  if (!ic.nodeCount) return null;
+  // Where the streets on screen meet the major roads (the same junctions in both networks).
+  const local = (i: number) => {
+    const k = g.index.get(ic.osmIds[i]);
+    return k !== undefined && g.comp[k] === g.largest ? k : -1;
+  };
+  let x = -1, xs = Infinity, y = -1, ys = Infinity;
+  for (let i = 0; i < ic.nodeCount; i++) {
+    const dFrom = fastDist(from[0], from[1], ic.lng[i], ic.lat[i]);
+    const dTo = fastDist(to[0], to[1], ic.lng[i], ic.lat[i]);
+    if (dFrom < 15000 && dFrom + dTo < xs && local(i) >= 0) {
+      xs = dFrom + dTo;
+      x = i;
+    }
+    if (onTarget && dTo < 15000 && dTo < ys && local(i) >= 0) {
+      ys = dTo;
+      y = i;
     }
   }
-  return straightPath(from, to, 14);
+  if (!onTarget) y = ic.nearestNode(to[0], to[1], 15000);
+  if (x < 0 || y < 0) return null;
+  const coarse = ic.route(x, y);
+  if (!coarse) return null;
+  const leg1 = streetRoute(sim, from, [ic.lng[x], ic.lat[x]], local(x));
+  if (!leg1) return null;
+  const parts = [leg1, coarse];
+  if (onTarget) {
+    const leg3 = streetRoute(sim, [ic.lng[y], ic.lat[y]], to, undefined, local(y));
+    if (!leg3) return null;
+    parts.push(leg3);
+  }
+  return joinPaths(parts, 15);
+}
+
+/** A drive over the streets on screen (from the nearest street node to each end, or given nodes). */
+function streetRoute(sim: Sim, from: [number, number], to: [number, number], dst?: number, src?: number): Path | null {
+  const g = sim.router.graph!;
+  const s = src ?? g.nearestNode(from[0], from[1], 400);
+  const d = dst ?? g.nearestNode(to[0], to[1], 400);
+  if (s < 0 || d < 0) return null;
+  return sim.router.route(from, s, d, to, MODE.DRIVE);
+}
+
+/** The major roads between two places, thinned to a point every ~250 m (null where they don't reach). */
+const roadCache = new Map<string, [number, number][] | null>();
+let roadVersion = -1;
+function roadBetween(sim: Sim, a: [number, number], b: [number, number]): [number, number][] | null {
+  const ic = sim.interCity;
+  if (!ic.nodeCount) return null;
+  if (roadVersion !== ic.version) {
+    roadCache.clear();
+    roadVersion = ic.version;
+  }
+  const s = ic.nearestNode(a[0], a[1], 15000), d = ic.nearestNode(b[0], b[1], 15000);
+  if (s < 0 || d < 0 || s === d) return null;
+  const key = `${s}:${d}`;
+  if (roadCache.has(key)) return roadCache.get(key)!;
+  const p = ic.route(s, d);
+  let pts: [number, number][] | null = null;
+  if (p) {
+    pts = [[p.pts[0], p.pts[1]]];
+    const n = p.cum.length;
+    for (let i = 1; i < n; i++) {
+      const q: [number, number] = [p.pts[i * 2], p.pts[i * 2 + 1]];
+      const last = pts[pts.length - 1];
+      if (i === n - 1 || fastDist(last[0], last[1], q[0], q[1]) >= 250) pts.push(q);
+    }
+  }
+  if (roadCache.size > 2000) roadCache.clear();
+  roadCache.set(key, pts);
+  return pts;
+}
+
+/**
+ * Off the map, the car parts of a trip follow the major roads (from the junction nearest the start
+ * to the one nearest the end); a part the road network doesn't cover isn't drawn.
+ */
+function roadPlan(sim: Sim, plan: Plan): Plan {
+  for (const l of plan.legs) {
+    if (l.how !== HOW.ROAD) continue;
+    const r = roadBetween(sim, l.pts[0], l.pts[l.pts.length - 1]);
+    if (r && r.length >= 2) l.pts = r;
+    else l.hidden = true;
+  }
+  return plan;
 }
 
 /** A moving household reaches its new town. */
@@ -612,7 +670,7 @@ export function checkTransit(sim: Sim) {
  * heading, and how (travel HOW: on the road, in the air, waiting at an airport, port or station,
  * at sea, on a train), and where they wait.
  */
-export function transitPos(sim: Sim, hh: Household): { pos: [number, number]; done: number; heading: number; how: number; at?: string } {
+export function transitPos(sim: Sim, hh: Household): { pos: [number, number]; done: number; heading: number; how: number; at?: string; hidden?: boolean } {
   const t = hh.targetRegion != null ? sim.regions.get(hh.targetRegion) : undefined;
   if (!t || hh.arriveAt == null) return { pos: [hh.fromLng, hh.fromLat], done: 0, heading: 0, how: 0 };
   const span = Math.max(1, hh.arriveAt - hh.departAt);
@@ -621,12 +679,12 @@ export function transitPos(sim: Sim, hh: Household): { pos: [number, number]; do
     const a: [number, number] = [hh.fromLng, hh.fromLat], b: [number, number] = [t.placeLng, t.placeLat];
     if (!hh.mode) {
       const from = sim.regions.at(a[0], a[1]);
-      hh.mode = sim.land ? TRAVEL.CAR : chooseMode(hh.id, haversine(a[0], a[1], b[0], b[1]) / 1000, econOf(sim, from).code, econOf(sim, t).code, a, b, false);
+      hh.mode = chooseMode(hh.id, haversine(a[0], a[1], b[0], b[1]) / 1000, econOf(sim, from).code, econOf(sim, t).code, a, b, false);
     }
-    hh.plan = makePlan(hh.mode, a, b);
+    hh.plan = roadPlan(sim, makePlan(hh.mode, a, b));
   }
   const q = planPos(hh.plan, done);
-  return { pos: q.pos, done, heading: q.heading, how: q.how, at: q.at };
+  return { pos: q.pos, done, heading: q.heading, how: q.how, at: q.at, hidden: q.hidden };
 }
 
 export { HOW };

@@ -19,9 +19,15 @@
         <label class="speed" title="Speed (+ / −)"><input id="speed" type="text" inputmode="decimal" value="1" spellcheck="false" /><span>×</span></label>
       </div>
       <div class="skip" id="skip">
-        <input id="skip-years" type="number" min="1" title="Years" />
-        <span class="dim">yr</span>
         <button id="skip-btn">Skip</button>
+        <div id="skip-pop" class="glass hidden">
+          <label><input id="skip-y" type="number" min="0" /><span>years</span></label>
+          <label><input id="skip-mo" type="number" min="0" /><span>months</span></label>
+          <label><input id="skip-w" type="number" min="0" /><span>weeks</span></label>
+          <label><input id="skip-d" type="number" min="0" /><span>days</span></label>
+          <label><input id="skip-h" type="number" min="0" /><span>hours</span></label>
+          <button id="skip-go" class="on">Skip</button>
+        </div>
       </div>
       <div class="topbtns">
         <button id="world-btn" title="W">World</button>
@@ -104,7 +110,7 @@
           </div>
           <div class="btns">
             <button id="new-world">New world</button>
-            <button id="switch-mode"></button>
+            <button id="quit">Quit</button>
           </div>
         </section>
       </div>
@@ -122,7 +128,6 @@
 
     <div id="picker" class="glass hidden">
       <h2>Start location</h2>
-      <div id="pick-mode" class="seg"><button data-mode="real">Real world</button><button data-mode="scratch">From scratch</button></div>
       <input id="pick-search" type="search" placeholder="Search" autocomplete="off" />
       <div id="pick-results"></div>
       <div id="pick-choice" class="hidden">

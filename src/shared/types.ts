@@ -89,15 +89,6 @@ export interface RegionRenderPayload {
   roadStart: Uint32Array;
   roadCoords: Float64Array;
   roadClass: Uint8Array;
-  // A world built from scratch: heights (m), colours (RGBA) and building sites; street colours; fields.
-  bHeight?: Float32Array;
-  bColor?: Uint8Array;
-  bSite?: Uint8Array;
-  roadColor?: Uint8Array;
-  gCount?: number;
-  gStart?: Uint32Array;
-  gCoords?: Float64Array;
-  gColor?: Uint8Array;
 }
 
 export interface Places {

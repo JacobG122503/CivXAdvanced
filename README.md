@@ -7,11 +7,6 @@ by A\*, grow up, pair off, have children, age and die. When homes and jobs run s
 mostly to towns nearby, along the real roads, but anywhere on Earth if they want to. Everyone who
 ever lived is remembered, with their family tree, life story and whereabouts.
 
-There are two worlds, each with its own save: the **real world** above, and a world built **from
-scratch**: the real land (hills, rivers, coasts) with nothing anyone made on it. Settlers found a
-town, and from then on towns build for the people they have: houses and streets, farms, shops,
-workshops, a school, a town hall; people who move on found new towns, named in their own language.
-
 ## Run
 
 World Sim runs in its own window (Electron), like FlightX.
@@ -30,9 +25,7 @@ If `npm install` leaves Electron without its binary (its installer needs Node �
 
 A fresh launch shows the globe and asks for a start location (search or click the map). After
 that the world saves itself continuously (every 15 s and on quit) and the next launch resumes it.
-**New world** clears it and asks again. The picker's **Real world / From scratch** switch (and the
-same button in the World section of the tools panel) moves between the two worlds: the one you
-leave is saved, the other resumes where you left it, or asks where to begin.
+**New world** clears it and asks again. **Quit** saves and closes the app.
 
 The first time a region is viewed, its OpenStreetMap data downloads from the public Overpass API,
 usually in a few seconds, and is cached in IndexedDB, so it reopens instantly after that. A slow
@@ -43,7 +36,8 @@ server gets a second one racing it after a few seconds; the first good answer wi
 - **Time**: a new world starts at the real local date and time (shown in 12-hour time), and the clock
   runs at once while the map fills in. The speed field takes any multiplier (1 = real time):
   click it, type, Enter. `↑`/`↓` in the field, or `+`/`-` on the map, double or halve it; space pauses.
-  **Skip** jumps any number of years ahead as fast as the machine allows: life (ageing, births, deaths,
+  **Skip** opens a box for how far to jump (any mix of years, months, weeks, days and hours; a
+  month on from the 31st lands on the month's last day) and jumps there as fast as the machine allows: life (ageing, births, deaths,
   pairing, migration, school, work and money) runs on day steps with everyone at home: people off
   the map are looked at once a year and those on it twice, each look covering the whole stretch, and
   nothing is drawn or counted for the panels until it ends (a world of a million people skips a year
@@ -80,7 +74,9 @@ server gets a second one racing it after a few seconds; the first good answer wi
 - **Cars and planes.** Anyone driving (faster than walking along their route) is drawn as a car,
   real size, turned to the road and tinted like their dot; click it for the driver. Households moving
   between towns off the map are drawn as cars on the road (zoomed out) or, for long moves, as planes
-  flying the great circle between the towns after a few hours at the airport. Click one for who's
+  flying the great circle between the towns after a few hours at the airport. Cars only ever drive
+  on roads: off the map they follow the motorways, trunk and main roads loaded so far, and a drive
+  those roads don't cover isn't drawn. Click one for who's
   aboard. Moves decided overnight set off during the next day.
 - **Couples** get together, move in, and many marry within a few years; some split up (about a third
   of marriages end in divorce, unmarried couples part more often), and older couples rarely do. After
@@ -188,7 +184,9 @@ server gets a second one racing it after a few seconds; the first good answer wi
   (any of the world's ~120,000 towns of 1,000+ people). Work and city life draw people to bigger
   places, retirement to smaller ones; crossing a border is rarer than staying in the country.
   Children only move with their family. Nobody teleports: a move that starts on screen and stays
-  within 250 km is driven along the roads; any other takes as long as the real trip. Up to about
+  within 250 km is driven along the roads (the streets to a main road, the main roads, then the new
+  town's streets to the door, when they connect all the way); any other takes as long as the real
+  trip. Up to about
   150 km people drive; in countries with real railways most longer trips under 1,000 km go by train;
   beyond 900 km they fly, from the nearest of 3,245 real airports with scheduled flights (a big hub
   for long hauls) to the one nearest the new home; and now and then (more often for the broke) they
@@ -249,29 +247,6 @@ server gets a second one racing it after a few seconds; the first good answer wi
   name and population; bigger = more people.
 - **World overview** zooms out to every populated region, with migration arcs (orange = origin,
   green = destination).
-- **From scratch.** The map is the bare land, coloured by height and shaded: sea and lakes, green
-  lowland, brown upland, snow. Spawning on dry, gentle ground founds a town there (spawning within
-  2.5 km of one joins it instead): its name comes from the settlers' language (Cedar Crossing,
-  Eikenhorst, Müllerhausen, Fuente de las Flores), the first settler is its founder, and it lays a
-  main street and a road to the nearest town, then puts up homes and work for everyone who came.
-  - Every month each town counts its people and builds what is missing, a few buildings at a time
-    (more as it grows): homes with a few to spare, farms (with fields) and grocers to feed it, a
-    school when there are children, a town hall from 200 people, a clinic, parks, a library and a
-    theatre, a depot, hotels, later a hospital and a university, and jobs for the workers in shops,
-    cafés, offices, workshops and factories. Small towns build houses; bigger ones terraces and flats;
-    cities towers near the centre. Shops and offices go near the centre, farms and factories at the
-    edge.
-  - Buildings stand on plots along the streets. When a town runs out of plots it lays a new street,
-    branching off an old one or carrying one on from its end, joining a street it runs into; streets
-    stop short of water, steep slopes and buildings. Streets are dirt until a town has a couple of
-    hundred people, then paved.
-  - Buildings go up over weeks to years (a house in a couple of months, a tower in two years): on
-    the map a site rises day by day; zoom in and tilt (right-drag) to see the town in 3D.
-  - Now and then someone moving on (more often the adventurous, rarely the old) founds a town of
-    their own 3 to 25 km away, at least 2.5 km from any other; their story reads "Founded X" and the
-    chronicle records it. Otherwise people move between the towns that exist; nobody goes abroad.
-  - Wages start low and grow with each town (a hamlet pays a third of what a city does), at the
-    level of the country the world began in. There are no countries: the laws are the defaults.
 - The side panels slide off the edge with their ‹ › handle and come back the same way.
 
 **Where buildings come from.** Every region merges three sources, so towns that OpenStreetMap
@@ -307,7 +282,6 @@ Headless check (no browser):
 
 ```sh
 npx tsx scripts/headless.ts region.json tile.json [years] [people]
-npx tsx scripts/headless-scratch.ts [lng] [lat] [settlers] [years]   # a world built from scratch
 ```
 
 `region.json` is an Overpass response for the start cell, using the query in `src/data/overpass.ts`.
@@ -335,7 +309,6 @@ person's story and family tree, and the world's records.
 | A\* (admissible heuristic), route queue with a per-tick budget, LRU route cache | `src/path/` |
 | Sim worker: fixed 1-minute step, analytic movement along timed polylines, day steps while skipping years | `src/sim/sim.ts`, `src/sim/simWorker.ts` |
 | Daily routine, life cycle, migration, families for new or converted worlds | `src/sim/schedule.ts`, `lifecycle.ts`, `migration.ts`, `families.ts` |
-| A world built from scratch: towns, streets, plots, planning, founding, terrain; town names | `src/sim/land.ts`, `src/sim/terrain.ts`, `src/sim/townNames.ts` |
 | Economy: talent, schooling and college, jobs and pay, household budgets, homes and mortgages, inheritance, towns' food, health care and labour market, statistics | `src/sim/economy.ts` |
 | Society: the market and housing market, businesses, town governments, health, crime, character, friends, the yearly round, travel by car, train, ship and plane, country rules | `src/sim/market.ts`, `business.ts`, `gov.ts`, `health.ts`, `crime.ts`, `traits.ts`, `social.ts`, `society.ts`, `travel.ts`, `rules.ts` |
 | deck.gl layers from typed arrays, zoom LOD | `src/render/` |
@@ -389,6 +362,4 @@ its sources (Microsoft, Google, Esri, US DOT National Address Database, OpenAddr
 https://docs.overturemaps.org/attribution/. Imagery © Esri, Maxar, Earthstar Geographics, and the
 GIS User Community. City names, positions and
 populations: GeoNames (geonames.org, CC BY 4.0), via the `all-the-cities` package. Airports:
-OurAirports (ourairports.com, public domain). Terrain (worlds built from scratch): Mapzen Terrain
-Tiles on AWS (SRTM, ETOPO1, GMTED and others; see
-https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+OurAirports (ourairports.com, public domain).

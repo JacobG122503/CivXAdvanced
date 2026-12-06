@@ -1,12 +1,21 @@
-/** Play/pause, the typed speed, the year skip and the live date line. */
+/** Play/pause, the typed speed, the time skip and the live date line. */
 import { CONFIG } from '../config';
 import type { ClockMsg } from '../shared/messages';
 
 export interface TimeActions {
   speed(value: number): void;
   pause(paused: boolean): void;
-  skip(years: number): void;
+  skip(span: SkipSpan): void;
   cancelSkip(): void;
+}
+
+/** How far to skip: any mix of calendar years and months, weeks, days and hours. */
+export interface SkipSpan {
+  years: number;
+  months: number;
+  weeks: number;
+  days: number;
+  hours: number;
 }
 
 export function initControls(a: TimeActions) {
@@ -15,7 +24,9 @@ export function initControls(a: TimeActions) {
   const date = document.getElementById('date')!;
   const mode = document.getElementById('mode')!;
   const skipBox = document.getElementById('skip')!;
-  const years = document.getElementById('skip-years') as HTMLInputElement;
+  const pop = document.getElementById('skip-pop')!;
+  const fields = { years: 'skip-y', months: 'skip-mo', weeks: 'skip-w', days: 'skip-d', hours: 'skip-h' } as const;
+  const inputs = Object.fromEntries(Object.entries(fields).map(([k, id]) => [k, document.getElementById(id) as HTMLInputElement])) as Record<keyof SkipSpan, HTMLInputElement>;
   const skipScreen = document.getElementById('skipscreen')!;
   const skipBar = document.getElementById('skip-bar')!;
   const skipPct = document.getElementById('skip-pct')!;
@@ -72,23 +83,36 @@ export function initControls(a: TimeActions) {
     if (v > 0 && v !== speed) setSpeed(v);
     else speedIn.value = show(speed);
   };
-  const skip = () => {
-    const n = Math.round(Number(years.value));
-    if (!(n >= 1)) {
-      years.value = '';
-      years.focus();
-      return;
+  const closePop = () => {
+    pop.classList.add('hidden');
+    for (const i of Object.values(inputs)) {
+      i.value = '';
+      i.blur();
     }
-    a.skip(n);
-    years.value = '';
-    years.blur();
+  };
+  const skip = () => {
+    const span = { years: 0, months: 0, weeks: 0, days: 0, hours: 0 } as SkipSpan;
+    for (const k of Object.keys(inputs) as (keyof SkipSpan)[]) span[k] = Math.max(0, Math.round(Number(inputs[k].value) || 0));
+    if (!(span.years + span.months + span.weeks + span.days + span.hours > 0)) return inputs.years.focus();
+    a.skip(span);
+    closePop();
   };
   play.onclick = () => setPaused(!paused);
-  document.getElementById('skip-btn')!.onclick = skip;
-  document.getElementById('skip-cancel')!.onclick = () => a.cancelSkip();
-  years.onkeydown = (e) => {
-    if (e.key === 'Enter') skip();
+  document.getElementById('skip-btn')!.onclick = () => {
+    if (!pop.classList.contains('hidden')) return closePop();
+    pop.classList.remove('hidden');
+    inputs.years.focus();
   };
+  document.getElementById('skip-go')!.onclick = skip;
+  document.getElementById('skip-cancel')!.onclick = () => a.cancelSkip();
+  for (const i of Object.values(inputs))
+    i.onkeydown = (e) => {
+      if (e.key === 'Enter') skip();
+      else if (e.key === 'Escape') closePop();
+    };
+  document.addEventListener('pointerdown', (e) => {
+    if (!pop.classList.contains('hidden') && !(e.target as HTMLElement).closest('#skip')) closePop();
+  });
 
   window.addEventListener('keydown', (e) => {
     if ((e.target as HTMLElement).closest('input, select, textarea')) return;
@@ -111,7 +135,7 @@ export function initControls(a: TimeActions) {
         const pct = Math.floor(c.skip.done * 100);
         skipBar.style.width = `${(c.skip.done * 100).toFixed(1)}%`;
         skipPct.textContent = `${pct}%`;
-        skipTitle.textContent = `Skipping ${c.skip.years.toLocaleString()} year${c.skip.years === 1 ? '' : 's'}`;
+        skipTitle.textContent = `Skipping ${c.skip.label}`;
         // Time left from the pace of the last half minute (a growing world slows as it goes),
         // smoothed: the shown figure counts down on its own and moves a little toward each estimate.
         const now = performance.now();
@@ -139,7 +163,7 @@ export function initControls(a: TimeActions) {
         shownLeft = null;
       }
       mode.textContent = c.skip
-          ? `skipping ${c.skip.years} yr · ${Math.floor(c.skip.done * 100)}%`
+          ? `skipping ${c.skip.label} · ${Math.floor(c.skip.done * 100)}%`
           : c.paused
             ? 'paused'
             : c.lagging

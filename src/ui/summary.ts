@@ -103,7 +103,7 @@ export function initSummary(a: SummaryActions) {
   return {
     show(s: SkipSummaryMsg) {
       const years = Math.round(s.years);
-      title.textContent = `${years.toLocaleString()} year${years === 1 ? '' : 's'} later`;
+      title.textContent = s.label ? `${s.label} later` : `${years.toLocaleString()} year${years === 1 ? '' : 's'} later`;
       const stat = (v: string, k: string, delta = '') => `<div class="stat"><b>${v}${delta}</b><span>${k}</span></div>`;
       const [pb, pa] = s.world;
       const growth = pb ? ((pa - pb) / pb) * 100 : 0;

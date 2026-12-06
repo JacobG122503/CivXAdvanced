@@ -214,8 +214,8 @@ export function housingYear(sim: Sim, r: Region) {
   // Slowly back towards normal.
   d -= 0.08 * Math.log(r.priceIndex);
   r.priceIndex = clamp(r.priceIndex * Math.exp(clamp(d, -0.1, 0.1)), 0.4, 3.5);
-  // Builders answer scarcity and high prices (in a world built from scratch, the town does).
-  if (full > 0.95 && !sim.land) {
+  // Builders answer scarcity and high prices.
+  if (full > 0.95) {
     const add = Math.max(1, Math.round(r.homeCap * (0.01 + sim.rng.next() * 0.015 + 0.03 * Math.max(0, r.priceIndex - 1))));
     buildHomes(sim, r, add);
   }

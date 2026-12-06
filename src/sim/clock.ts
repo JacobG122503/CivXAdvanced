@@ -60,6 +60,26 @@ export class Clock {
     return this.weekday >= 5;
   }
 
+  /**
+   * Sim seconds from now to a calendar span later: years and months on the calendar (the 31st plus
+   * a month is the last day of next month), then weeks, days and hours. NaN past the dates
+   * JavaScript can represent.
+   */
+  spanAhead(s: { years?: number; months?: number; weeks?: number; days?: number; hours?: number }): number {
+    const d = calendar(this.startYear, this.t);
+    const mm = d.getUTCMonth() + (s.months ?? 0);
+    const y = d.getUTCFullYear() + (s.years ?? 0) + Math.floor(mm / 12), m = ((mm % 12) + 12) % 12;
+    // setUTCFullYear, not Date.UTC: years below 100 aren't taken for 19xx.
+    const last = new Date(0);
+    last.setUTCFullYear(y, m + 1, 0);
+    const day = Math.min(d.getUTCDate(), last.getUTCDate());
+    const to = new Date(0);
+    to.setUTCFullYear(y, m, day);
+    to.setUTCHours(d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), 0);
+    const extra = ((s.weeks ?? 0) * 7 + (s.days ?? 0)) * 86400 + (s.hours ?? 0) * 3600;
+    return (to.getTime() - d.getTime()) / 1000 + extra;
+  }
+
   /** Sim seconds from now to the same date and time `years` calendar years later. */
   yearsAhead(years: number): number {
     const d = calendar(this.startYear, this.t);

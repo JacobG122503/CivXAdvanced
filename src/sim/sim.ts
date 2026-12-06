@@ -42,7 +42,6 @@ import { friendsOf, MET_TEXT } from './social';
 import { HEALTH } from './health';
 import { rulesText } from './rules';
 import type { BizInfo, PersonLife } from '../shared/messages';
-import { Land } from './land';
 import { budgetOf, canAfford, econOf, type EconStats, econStats, EDU, EDU_NAMES, estimateIncome, householdCash, initPerson, JOBS, jobTitle, netWorth, sectorNeed, sellHome, TENURE, townEconomy, townRent, working } from './economy';
 
 type Post = (msg: AnyMsg, transfer?: Transferable[]) => void;
@@ -138,6 +137,14 @@ const fmtTime = (minute: number) => {
 };
 
 /** "a nurse", "an engineer". */
+/** "2 years, 3 months and 1 day". */
+export function spanLabel(s: { years: number; months: number; weeks: number; days: number; hours: number }): string {
+  const parts = (
+    [[s.years, 'year'], [s.months, 'month'], [s.weeks, 'week'], [s.days, 'day'], [s.hours, 'hour']] as [number, string][]
+  ).filter(([v]) => v > 0).map(([v, u]) => `${v.toLocaleString('en-US')} ${u}${v === 1 ? '' : 's'}`);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : (parts[0] ?? '');
+}
+
 export function article(title: string) {
   const t = title.toLowerCase();
   return `${/^[aeiou]/.test(t) ? 'an' : 'a'} ${t}`;
@@ -157,10 +164,6 @@ export class Sim {
   reg = new Registry();
   /** The world's cities (loaded by the worker shortly after start). */
   gaz: Gazetteer | null = null;
-  /** The world's cities, kept while a world built from scratch hides them. */
-  gazAll: Gazetteer | null = null;
-  /** A world built from scratch: its towns, streets and buildings (null on the real map). */
-  land: Land | null = null;
   persons = new Map<number, Person>();
   alive: Person[] = [];
   /** The living who are on the loaded map (or driving to a new town): the ones who move. */
@@ -221,6 +224,8 @@ export class Sim {
   /** Sim seconds of a year skip still to run, and its size. */
   skipLeft = 0;
   skipTotal = 0;
+  /** What the running skip covers ("2 years and 3 months"). */
+  skipLabel = '';
   /** Counts what happens during a year skip, for the summary at the end. */
   tally: Tally | null = null;
   /** The world economy, businesses, town governments, yearly figures, life expectancy by income. */
@@ -257,8 +262,7 @@ export class Sim {
   }
 
   setGazetteer(g: Gazetteer) {
-    this.gazAll = g;
-    if (!this.land) this.gaz = g;
+    this.gaz = g;
     for (const r of this.regions.all()) r.town = undefined;
   }
 
@@ -769,30 +773,6 @@ export class Sim {
   // =====================================================================
 
   /** Rebuild the stitched street graph and indexes from every ACTIVE region with detail. */
-  /** A building put up while its town is on screen (a world built from scratch). */
-  attachBuilding(b: Building) {
-    const r = this.regions.get(b.regionId);
-    if (!r) return;
-    this.buildings.set(b.id, b);
-    r.buildingIds.push(b.id);
-    r.homeCap += b.homeCap;
-    r.jobCap += b.jobCap;
-    r.schoolCap += b.schoolCap;
-    r.capKnown = true;
-    const g = this.router.graph;
-    b.node = g ? g.nearestNode(b.cx, b.cy, 1000) : -1;
-    if (this.roleIdx) {
-      this.touchFree(b);
-      if (b.roles & ROLE.LEISURE) this.roleIdx.leisure.insert(b.id, b.cx, b.cy);
-    }
-    this.regions.touchCapacity(r);
-  }
-
-  /** New streets: the street graph is rebuilt on the next tick. */
-  markGraphDirty() {
-    this.graphDirty = true;
-  }
-
   private rebuildWorld() {
     this.graphDirty = false;
     const roads = this.regions.active().filter((r) => r.detail && r.roads).map((r) => r.roads!);
@@ -1016,7 +996,6 @@ export class Sim {
   private icBuiltAt = 0;
   tick(realMs: number) {
     if (!this.started) return;
-    this.land?.tick();
     // Skipping years needs no roads between towns (moves are timed, not driven): while skipping,
     // new tiles are folded in now and then rather than as each arrives.
     if (this.interCity.dirty && (!this.isFast() || performance.now() - this.icBuiltAt > 15000)) {
@@ -1057,7 +1036,7 @@ export class Sim {
     this.skipLeft = 0;
     this.skipTotal = 0;
     if (this.tally) {
-      this.post(summarize(this, this.tally));
+      this.post({ ...summarize(this, this.tally), label: this.skipLabel });
       this.tally = null;
     }
     // Resume from wherever the routine says everyone is now.
@@ -1262,8 +1241,6 @@ export class Sim {
     // Skipping years, the count (and the list of singles) is refreshed half-yearly, not every time
     // a town loads: going through a million people takes a while.
     if ((this.singlesStale && (!fast || !this.singles.size)) || day % (fast ? 365 : 90) === 0) this.census(true);
-    // A world built from scratch: towns build what they need.
-    if (this.land) this.land.day(day);
     // Towns' food, health care and jobs: monthly (yearly while skipping years).
     if (day % (fast ? 365 : 30) === 0) townEconomy(this);
     // On the map: a life-cycle check each month. Dormant: every three months. Skipping years, every
@@ -1554,30 +1531,7 @@ export class Sim {
   /** Spawns placed on a town whose map is still arriving: they happen the moment it's in. */
   private pendingSpawns = new Map<number, Parameters<Sim['spawn']>[0][]>();
 
-  spawn(m: { lng: number; lat: number; buildingId?: number; age?: number; sex?: 'M' | 'F'; count?: number; first?: string; last?: string; settled?: boolean }): number[] {
-    const land = this.land;
-    if (land && !m.settled) {
-      // A world built from scratch: the settlers' town (or a new one) builds for them first.
-      land.whenReady(m.lng, m.lat, () => {
-        if (!this.started || this.land !== land) return;
-        if (land.terrain.water(m.lng, m.lat)) return this.toast('Water', 'warn');
-        const n = Math.max(1, Math.round(m.count ?? 1));
-        const s = land.settle(m.lng, m.lat, n);
-        if (!s) return this.toast('Too steep', 'warn');
-        const now = performance.now();
-        const cells = new Set([...land.townCells(s.town), this.regions.grid.idOf(m.lng, m.lat)]);
-        for (const rid of cells) {
-          const r = this.regions.getOrCreate(rid);
-          r.lastWanted = now;
-          if (!r.detail) land.activate(r);
-        }
-        this.regions.activeChanged();
-        const ids = this.spawn({ ...m, settled: true });
-        const founder = ids.length ? this.persons.get(ids[0]) : undefined;
-        if (s.fresh && founder) land.noteFounder(s.town, founder);
-      });
-      return [];
-    }
+  spawn(m: { lng: number; lat: number; buildingId?: number; age?: number; sex?: 'M' | 'F'; count?: number; first?: string; last?: string }) {
     const r = this.regions.at(m.lng, m.lat);
     if (!r.detail) {
       let l = this.pendingSpawns.get(r.id);
@@ -1585,7 +1539,7 @@ export class Sim {
       l.push(m);
       r.pinned = true;
       r.lastWanted = performance.now();
-      return [];
+      return;
     }
     const rng = this.rng;
     const n = Math.max(1, Math.round(m.count ?? 1));
@@ -1636,7 +1590,6 @@ export class Sim {
     }
     townEconomy(this);
     this.post({ type: 'spawned', ids: ids.length <= 1 ? ids : [] });
-    return ids;
   }
 
   /** Families of N people around a point (used by the headless check). */
@@ -1765,7 +1718,7 @@ export class Sim {
     for (const hh of T) {
       if (!hh.migrating || hh.arriveAt == null || now < hh.departAt || now >= hh.arriveAt || !hh.members.size) continue;
       const tp = transitPos(this, hh);
-      if (tp.how === 2) continue;
+      if (tp.how === 2 || tp.hidden) continue;
       const j = tripN++;
       trips[j * 4] = tp.pos[0];
       trips[j * 4 + 1] = tp.pos[1];
@@ -1790,7 +1743,7 @@ export class Sim {
       year: this.clock.year,
       speed: this.clock.speed,
       paused: this.clock.paused,
-      skip: this.skipLeft > 0 ? { done: 1 - this.skipLeft / this.skipTotal, years: Math.round(this.skipTotal / (365.2425 * DAY)) } : null,
+      skip: this.skipLeft > 0 ? { done: 1 - this.skipLeft / this.skipTotal, years: Math.round(this.skipTotal / (365.2425 * DAY)), label: this.skipLabel } : null,
       lagging: this.lagging,
     };
   }
@@ -2102,7 +2055,6 @@ export class Sim {
       } else if (e.kind === EV.PROMOTED) text = `Promoted to ${reg.strings[e.arg].toLowerCase()}`;
       else if (e.kind === EV.LAID_OFF) text = e.arg ? `Lost their job (${reg.strings[e.arg]})` : 'Lost their job';
       else if (e.kind === EV.FOUNDED) text = `Opened ${reg.strings[e.arg]}`;
-      else if (e.kind === EV.SETTLED) text = `Founded ${reg.strings[e.arg]}`;
       else if (e.kind === EV.BANKRUPT) text = `${reg.strings[e.arg]} went bust`;
       else if (e.kind === EV.TOOK_OVER) text = `Took over the family business, ${reg.strings[e.arg]}`;
       else if (e.kind === EV.BOUGHT_BIZ) text = `Bought ${reg.strings[e.arg]}`;
@@ -3686,8 +3638,6 @@ export class Sim {
     return {
       format: SAVE_FORMAT,
       version: 2,
-      mode: this.land ? 'scratch' : 'real',
-      land: this.land ? this.land.save() : undefined,
       seed: this.seed,
       rng: this.rng.state(),
       clock: { t: this.clock.t, acc: this.clock.acc, startYear: this.clock.startYear },
@@ -3735,7 +3685,6 @@ export class Sim {
   load(s: Record<string, any>) {
     if (s.format !== SAVE_FORMAT) throw new Error('Not a World Sim save file.');
     this.reset(s.seed ?? CONFIG.seed);
-    if (s.mode === 'scratch') this.beginScratch();
     // A resumed world runs at once: its people live on while their towns load in the background.
     this.started = true;
     this.rng = new Rng(s.rng);
@@ -3840,21 +3789,10 @@ export class Sim {
     townEconomy(this);
     // Countries people already live in have had their first settlers.
     for (const r of this.regions.all()) if (r.residents > 0) this.settled(r);
-    if (this.land) {
-      if (s.land) this.land.load(s.land);
-      this.census(true);
-      return;
-    }
     for (const t of s.tiles ?? []) {
       this.regions.tilesRequested.add(t);
       this.post({ type: 'needTile', id: t, bbox: this.regions.tileGrid.bbox(t) });
     }
-  }
-
-  /** Make this an empty world to build from scratch: no map data, no cities, no countries. */
-  private beginScratch() {
-    this.land = new Land(this);
-    this.gaz = null;
   }
 
   private loadPeople(s: Record<string, any>) {
@@ -4149,21 +4087,12 @@ export class Sim {
     this.lifeByIncome.fill(0);
     this.locals = new Map();
     this.dynCache = null;
-    this.land = null;
-    this.gaz = this.gazAll;
   }
 
   /** A new empty world whose start region is pinned. */
-  newWorld(center: [number, number], seed = CONFIG.seed, mode = 'real') {
+  newWorld(center: [number, number], seed = CONFIG.seed) {
     this.reset(seed);
     this.started = true;
-    if (mode === 'scratch') {
-      this.beginScratch();
-      const g = this.gazAll;
-      const ci = g ? g.countryAt(center[0], center[1]) : -1;
-      this.land!.code = ci >= 0 && g ? g.codes[ci].toUpperCase() : '';
-      this.land!.terrain.want(center[0], center[1], 8);
-    }
     // Nobody lives here yet, so nothing waits for the map: the clock starts now (the real date and
     // time) and streets and buildings fill in as they arrive.
     const speed = this.clock.speed, paused = this.clock.paused;
@@ -4188,7 +4117,7 @@ export class Sim {
         this.started = false;
         break;
       case 'newWorld':
-        this.newWorld(m.center, m.seed, m.mode);
+        this.newWorld(m.center, m.seed);
         break;
       case 'view':
         this.setView({ bbox: m.bbox, zoom: m.zoom, center: m.center });
@@ -4214,10 +4143,17 @@ export class Sim {
       case 'spawn':
         this.spawn(m as never);
         break;
-      case 'skip':
-        // Bounded only by the dates JavaScript can represent.
-        if (this.started) this.beginSkip(this.clock.yearsAhead(Math.max(0, Math.min(270000 - this.clock.year, Math.round(+m.years || 0)))));
+      case 'skip': {
+        // Any span of calendar time, bounded only by the dates JavaScript can represent.
+        if (!this.started) break;
+        const n = (v: unknown) => Math.max(0, Math.round(+(v as number) || 0));
+        const span = { years: Math.min(270000 - this.clock.year, n(m.years)), months: n(m.months), weeks: n(m.weeks), days: n(m.days), hours: n(m.hours) };
+        const secs = this.clock.spanAhead(span);
+        if (!(secs > 0) || !Number.isFinite(secs)) break;
+        if (!this.isFast()) this.skipLabel = spanLabel(span);
+        this.beginSkip(secs);
         break;
+      }
       case 'cancelSkip':
         this.endSkip();
         break;
