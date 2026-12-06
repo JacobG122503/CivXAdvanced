@@ -29,6 +29,10 @@ export class Person {
   schoolPending = false;
   /** Off the loaded map right now (e.g. at work in a town that isn't loaded). */
   away = false;
+  /** Off the map and still on the way there until this sim time. */
+  awayUntil = 0;
+  /** Seconds of a trip still to go once its drive on the map ends (the rest is off the map). */
+  restT = 0;
 
   state: ActivityState = 'AT_HOME';
   /** Last drawn position (lng, lat). */

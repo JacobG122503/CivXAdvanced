@@ -33,8 +33,23 @@ export interface RouteJob {
   target: number;
 }
 
+/** What the router needs of the network of major roads between towns. */
+export interface MajorRoads {
+  nodeCount: number;
+  version: number;
+  lng: Float64Array;
+  lat: Float64Array;
+  osmIds: Float64Array;
+  route(src: number, dst: number): Path | null;
+}
+
 export class Router {
   graph: RoadGraph | null = null;
+  /** The major roads, for trips between towns whose streets don't meet on the map. */
+  majorRoads: (() => MajorRoads) | null = null;
+  private viaCache = new Map<string, Path | null>();
+  private junctions: Map<number, number[]> | null = null;
+  private junctionsFor = '';
   private astar: AStar | null = null;
   private cache = new Map<string, NodeRoute | null>();
   private queue: RouteJob[] = [];
@@ -46,6 +61,8 @@ export class Router {
     this.graph = g;
     this.astar = g && g.nodeCount ? new AStar(g) : null;
     this.cache.clear();
+    this.viaCache.clear();
+    this.junctions = null;
   }
 
   get queued() {
@@ -104,8 +121,129 @@ export class Router {
     return res;
   }
 
-  /** Full door-to-door path: walk from `from` to the source node, route, walk to `to`. */
+  /**
+   * Full door-to-door path: walk from `from` to the source node, route, walk to `to`. Between two
+   * towns whose streets aren't joined on the map: their streets to the major roads, those roads,
+   * and the other town's streets to the door.
+   */
   route(from: [number, number], src: number, dst: number, to: [number, number], mode: Mode): Path | null {
+    const g = this.graph;
+    if (g && src >= 0 && dst >= 0 && g.comp[src] !== g.comp[dst]) return this.viaMajorRoads(from, src, dst, to, mode);
+    return this.direct(from, src, dst, to, mode);
+  }
+
+  /** Junctions of the major roads on each street network, by component. */
+  private junctionsOf(g: RoadGraph, ic: MajorRoads) {
+    const tag = `${ic.version}`;
+    if (this.junctions && this.junctionsFor === tag) return this.junctions;
+    const m = new Map<number, number[]>();
+    for (let i = 0; i < ic.nodeCount; i++) {
+      const k = g.index.get(ic.osmIds[i]);
+      if (k === undefined || !g.isMain(k)) continue;
+      let l = m.get(g.comp[k]);
+      if (!l) m.set(g.comp[k], (l = []));
+      l.push(i);
+    }
+    this.junctions = m;
+    this.junctionsFor = tag;
+    this.viaCache.clear();
+    return m;
+  }
+
+  private viaMajorRoads(from: [number, number], src: number, dst: number, to: [number, number], mode: Mode): Path | null {
+    const g = this.graph!;
+    const ic = this.majorRoads?.();
+    if (!ic || !ic.nodeCount) return null;
+    const J = this.junctionsOf(g, ic);
+    const key = `${mode}:${src}:${dst}`;
+    let core = this.viaCache.get(key);
+    if (core === undefined) {
+      core = null;
+      const A = J.get(g.comp[src]), B = J.get(g.comp[dst]);
+      if (A && B) {
+        const sx = g.lng[src], sy = g.lat[src], dx = g.lng[dst], dy = g.lat[dst];
+        let x = -1, xs = Infinity;
+        for (const i of A) {
+          const c = fastDist(sx, sy, ic.lng[i], ic.lat[i]) + fastDist(ic.lng[i], ic.lat[i], dx, dy);
+          if (c < xs) [xs, x] = [c, i];
+        }
+        let y = -1, ys = Infinity;
+        for (const i of B) {
+          const c = fastDist(ic.lng[x], ic.lat[x], ic.lng[i], ic.lat[i]) + fastDist(ic.lng[i], ic.lat[i], dx, dy);
+          if (c < ys) [ys, y] = [c, i];
+        }
+        const mid = ic.route(x, y);
+        const lx = g.index.get(ic.osmIds[x])!, ly = g.index.get(ic.osmIds[y])!;
+        const a = mid && this.direct([g.lng[src], g.lat[src]], src, lx, [ic.lng[x], ic.lat[x]], mode);
+        const b = mid && a && this.direct([ic.lng[y], ic.lat[y]], ly, dst, [g.lng[dst], g.lat[dst]], mode);
+        if (mid && a && b) core = joinPaths([a, mid, b], 15);
+      }
+      this.viaCache.set(key, core);
+      if (this.viaCache.size > 4000) this.viaCache.delete(this.viaCache.keys().next().value!);
+    }
+    if (!core) return null;
+    // On foot from the door to the street, and from the street to the door.
+    const s = straightPath(from, [core.pts[0], core.pts[1]], CONFIG.walkSpeed);
+    const n = core.cum.length;
+    const e = straightPath([core.pts[(n - 1) * 2], core.pts[(n - 1) * 2 + 1]], to, CONFIG.walkSpeed);
+    return joinPaths([s, core, e], CONFIG.walkSpeed);
+  }
+
+  /**
+   * Onto the map from the major roads: from junction `x` along them to the door's town, then its
+   * streets to the door.
+   */
+  fromJunction(x: number, dst: number, to: [number, number], mode: Mode): Path | null {
+    const g = this.graph, ic = this.majorRoads?.();
+    if (!g || !ic || x < 0 || x >= ic.nodeCount || dst < 0) return null;
+    const B = this.junctionsOf(g, ic).get(g.comp[dst]);
+    if (!B) return null;
+    const key = `in:${mode}:${x}:${dst}`;
+    let core = this.viaCache.get(key);
+    if (core === undefined) {
+      core = null;
+      const dx = g.lng[dst], dy = g.lat[dst];
+      let y = -1, ys = Infinity;
+      for (const i of B) {
+        const c = fastDist(ic.lng[x], ic.lat[x], ic.lng[i], ic.lat[i]) + fastDist(ic.lng[i], ic.lat[i], dx, dy);
+        if (c < ys) [ys, y] = [c, i];
+      }
+      const mid = ic.route(x, y);
+      const b = mid && this.direct([ic.lng[y], ic.lat[y]], g.index.get(ic.osmIds[y])!, dst, [dx, dy], mode);
+      if (mid && b) core = joinPaths([mid, b], 15);
+      this.viaCache.set(key, core);
+    }
+    if (!core) return null;
+    const n = core.cum.length;
+    return joinPaths([core, straightPath([core.pts[(n - 1) * 2], core.pts[(n - 1) * 2 + 1]], to, CONFIG.walkSpeed)], CONFIG.walkSpeed);
+  }
+
+  /** Off the map onto the major roads: the door's streets to them, then along them to junction `y`. */
+  toJunction(from: [number, number], src: number, y: number, mode: Mode): Path | null {
+    const g = this.graph, ic = this.majorRoads?.();
+    if (!g || !ic || y < 0 || y >= ic.nodeCount || src < 0) return null;
+    const A = this.junctionsOf(g, ic).get(g.comp[src]);
+    if (!A) return null;
+    const key = `out:${mode}:${src}:${y}`;
+    let core = this.viaCache.get(key);
+    if (core === undefined) {
+      core = null;
+      const sx = g.lng[src], sy = g.lat[src];
+      let x = -1, xs = Infinity;
+      for (const i of A) {
+        const c = fastDist(sx, sy, ic.lng[i], ic.lat[i]) + fastDist(ic.lng[i], ic.lat[i], ic.lng[y], ic.lat[y]);
+        if (c < xs) [xs, x] = [c, i];
+      }
+      const a = this.direct([sx, sy], src, g.index.get(ic.osmIds[x])!, [ic.lng[x], ic.lat[x]], mode);
+      const mid = a && ic.route(x, y);
+      if (a && mid) core = joinPaths([a, mid], 15);
+      this.viaCache.set(key, core);
+    }
+    if (!core) return null;
+    return joinPaths([straightPath(from, [core.pts[0], core.pts[1]], CONFIG.walkSpeed), core], CONFIG.walkSpeed);
+  }
+
+  private direct(from: [number, number], src: number, dst: number, to: [number, number], mode: Mode): Path | null {
     const g = this.graph;
     const nr = this.nodeRoute(src, dst, mode);
     if (!g || !nr) return null;

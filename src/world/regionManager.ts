@@ -245,8 +245,15 @@ export class RegionManager {
     if (sim.followId != null) {
       const p = sim.persons.get(sim.followId);
       if (p) {
+        // Where they are, their town, and everywhere their day takes them: they're seen all the way.
         want.add(this.grid.idOf(p.x, p.y));
+        if (p.regionId != null) want.add(p.regionId);
         if (p.migrationTargetRegion != null) want.add(p.migrationTargetRegion);
+        for (const id of [p.at, p.workId, p.schoolId, p.leisureId, p.homeId]) {
+          if (id == null) continue;
+          const r = sim.buildings.get(id)?.regionId ?? sim.ghosts.get(id)?.r;
+          if (r != null) want.add(r);
+        }
       }
     }
     const v = this.view;

@@ -174,6 +174,10 @@ server gets a second one racing it after a few seconds; the first good answer wi
 - **Zoomed out, everyone is still there.** From about zoom 8 every town with people in view is
   loaded and lived in: people go about their day in all of them at once, and drive between them
   on the roads. Close in, every street under the view loads, people or not.
+- **Nobody teleports.** Every trip is walked or driven: each town's own streets, the major roads
+  between towns whose streets don't meet on the map, and out along those roads (and back in) for a
+  workplace in a town that isn't loaded. With no way there at all, a person stays where they are.
+  Following someone keeps their town and everywhere their day takes them loaded.
 - **Towns out of view** keep every person: the same names, families, homes and jobs, with births,
   deaths, pairing, ageing and moves still running. Zooming back in puts each of them where their
   routine has them at that moment (at work at 11 am on a weekday, asleep at night), in the same

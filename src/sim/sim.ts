@@ -248,6 +248,7 @@ export class Sim {
     this.seed = seed;
     this.rng = new Rng(seed);
     this.regions = new RegionManager(this);
+    this.router.majorRoads = () => this.interCity;
     this.clock.speed = CONFIG.speed.default;
     this.lastDay = this.clock.day;
   }
@@ -785,9 +786,10 @@ export class Sim {
       let k = -1;
       if (old && b.node >= 0 && b.node < old.nodeCount) {
         const j = g.index.get(old.osmIds[b.node]);
-        if (j !== undefined && g.comp[j] === g.largest) k = j;
+        if (j !== undefined && g.isMain(j)) k = j;
       }
-      b.node = k >= 0 ? k : g.nearestNode(b.cx, b.cy, 1000);
+      // Out to 3 km: a farm far down its lane still walks to the road rather than not going at all.
+      b.node = k >= 0 ? k : g.nearestNode(b.cx, b.cy, 3000);
       b.leisureNear = null;
     }
     this.rebuildIndex();
@@ -1194,6 +1196,17 @@ export class Sim {
         this.arrive(p);
       }
       if (p.routePending) continue;
+      if (p.away) {
+        // Still on the road somewhere off the map.
+        if (now < p.awayUntil) continue;
+        // Where they've been is on the map now: there they are.
+        const ab = p.at != null ? this.buildings.get(p.at) : undefined;
+        if (ab) {
+          p.away = false;
+          p.x = ab.cx;
+          p.y = ab.cy;
+        }
+      }
       const goal = goalFor(this, p, minute, day, weekend);
       if (goal.b == null || goal.b === p.at) {
         p.state = goal.state;
@@ -1201,22 +1214,18 @@ export class Sim {
       }
       const to = this.buildings.get(goal.b);
       if (!to) {
-        // Their destination is in a town that isn't loaded: they're off the map until they're back.
-        p.away = true;
-        p.at = goal.b;
-        p.state = goal.state;
+        // Their destination is in a town that isn't loaded: they drive off the map to it.
+        this.leaveMap(p, goal.b, goal.state);
         continue;
       }
       if (p.away) {
-        this.teleport(p, to, goal.state);
+        this.comeBack(p, to, goal.b, goal.state);
         continue;
       }
       const from = p.at != null ? this.buildings.get(p.at) : undefined;
-      const src = from && from.node >= 0 ? from.node : g ? g.nearestNode(p.x, p.y, 1500) : -1;
-      if (src < 0 || to.node < 0) {
-        this.teleport(p, to, goal.state);
-        continue;
-      }
+      const src = from && from.node >= 0 ? from.node : g ? g.nearestNode(p.x, p.y, 3000) : -1;
+      // Nobody is ever moved without travelling: with no way there, they stay where they are.
+      if (src < 0 || to.node < 0) continue;
       const fromPos: [number, number] = from ? from.pos : [p.x, p.y];
       const far = fastDist(fromPos[0], fromPos[1], to.cx, to.cy) > 1200;
       const mode = p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED' ? (far ? MODE.DRIVE : MODE.WALK) : MODE.WALK;
@@ -1226,10 +1235,83 @@ export class Sim {
     }
   }
 
+  /** Seconds to drive between two places off the map (roads wind: a third longer than the crow flies). */
+  private offMapDrive(a: [number, number], b: [number, number]) {
+    return (fastDist(a[0], a[1], b[0], b[1]) * 1.3) / 13;
+  }
+
+  /** Where someone off the map is (the building they're at, as last seen), or where they left from. */
+  private offMapAt(p: Person): [number, number] {
+    const g = p.at != null ? this.ghosts.get(p.at) : undefined;
+    return g ? [g.x, g.y] : [p.x, p.y];
+  }
+
+  /**
+   * Off to a building in a town that isn't loaded: along the streets to the major roads and along
+   * them towards it, seen all the way to the edge of what's known; the rest of the trip is off the map.
+   */
+  private leaveMap(p: Person, target: number, state: Person['state']) {
+    const there = this.ghosts.get(target);
+    const g = this.router.graph, ic = this.interCity;
+    if (!p.away && there && g) {
+      const from = p.at != null ? this.buildings.get(p.at) : undefined;
+      const src = from && from.node >= 0 ? from.node : g.nearestNode(p.x, p.y, 3000);
+      const y = ic.nearestNode(there.x, there.y, 15000);
+      const path = src >= 0 && y >= 0 ? this.router.toJunction(from ? from.pos : [p.x, p.y], src, y, MODE.DRIVE) : null;
+      if (path) {
+        p.path = path;
+        p.departT = this.now;
+        p.pathIdx = 0;
+        p.pathTarget = target;
+        p.at = null;
+        p.state = 'COMMUTING';
+        p.restT = this.offMapDrive([ic.lng[y], ic.lat[y]], [there.x, there.y]);
+        return;
+      }
+    }
+    // Already off the map, or no road out of here: the whole trip is off the map.
+    const a = p.away ? this.offMapAt(p) : ([p.x, p.y] as [number, number]);
+    p.awayUntil = this.now + (there ? this.offMapDrive(a, [there.x, there.y]) : 0);
+    p.away = true;
+    p.at = target;
+    p.state = state;
+  }
+
+  /** Back onto the map from off it: along the major roads into town, and its streets to the door. */
+  private comeBack(p: Person, to: Building, target: number, state: Person['state']) {
+    const a = this.offMapAt(p);
+    const x = this.interCity.nearestNode(a[0], a[1], 15000);
+    const path = x >= 0 && to.node >= 0 ? this.router.fromJunction(x, to.node, to.pos, MODE.DRIVE) : null;
+    if (path) {
+      p.away = false;
+      p.path = path;
+      p.departT = this.now;
+      p.pathIdx = 0;
+      p.pathTarget = target;
+      p.at = null;
+      p.state = 'COMMUTING';
+      return;
+    }
+    // No road in that we know: they get there off the map, and are seen when they do.
+    p.at = target;
+    p.awayUntil = this.now + this.offMapDrive(a, to.pos);
+    p.state = state;
+  }
+
   private arrive(p: Person) {
     const path = p.path!;
     p.path = null;
     const b = p.pathTarget != null ? this.buildings.get(p.pathTarget) : undefined;
+    if (!b && p.pathTarget != null && p.state !== 'MIGRATING') {
+      // At the edge of the map on the way to a town that isn't loaded: off the map from here.
+      p.at = p.pathTarget;
+      p.away = true;
+      p.awayUntil = this.now + p.restT;
+      p.restT = 0;
+      p.x = path.pts[path.pts.length - 2];
+      p.y = path.pts[path.pts.length - 1];
+      return;
+    }
     p.at = b ? b.id : null;
     if (b) {
       p.x = b.cx;
@@ -1255,10 +1337,8 @@ export class Sim {
     p.routePending = false;
     const b = this.buildings.get(target);
     if (!b) return;
-    if (!path) {
-      this.teleport(p, b, p.state);
-      return;
-    }
+    // No way there: they stay put (and try again later) rather than appear there.
+    if (!path) return;
     p.path = path;
     p.departT = this.clock.t;
     p.pathIdx = 0;

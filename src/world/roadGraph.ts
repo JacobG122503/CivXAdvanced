@@ -22,6 +22,9 @@ export interface CostGraph {
   adjTo: Int32Array;
 }
 
+/** Nodes a connected street network needs to count as a town's (rather than a stray fragment). */
+const MAIN_COMPONENT = 30;
+
 export class RoadGraph implements CostGraph {
   nodeCount = 0;
   lng = new Float64Array(0);
@@ -35,6 +38,8 @@ export class RoadGraph implements CostGraph {
   costWalk = new Float32Array(0);
   costDrive = new Float32Array(0);
   comp = new Int32Array(0);
+  /** Nodes in each component. */
+  compSize = new Int32Array(0);
   largest = -1;
   componentCount = 0;
   maxDriveSpeed = 1.4;
@@ -135,8 +140,10 @@ export class RoadGraph implements CostGraph {
     g.costWalk = cw;
     g.costDrive = cd;
 
-    // Weakly connected components; buildings only snap to the largest one.
+    // Weakly connected components. Buildings snap to any town-sized one (each town's own streets,
+    // whether or not the streets between towns are loaded), never to a stray driveway or path.
     const comp = new Int32Array(N).fill(-1);
+    const sizes: number[] = [];
     const stack = new Int32Array(N);
     let nc = 0, bestSize = 0, best = -1;
     for (let i = 0; i < N; i++) {
@@ -159,9 +166,11 @@ export class RoadGraph implements CostGraph {
         bestSize = size;
         best = nc;
       }
+      sizes.push(size);
       nc++;
     }
     g.comp = comp;
+    g.compSize = Int32Array.from(sizes);
     g.largest = best;
     g.componentCount = nc;
 
@@ -169,13 +178,18 @@ export class RoadGraph implements CostGraph {
       let latSum = 0;
       for (let i = 0; i < N; i++) latSum += g.lat[i];
       const grid = new GridIndex(0.002, latSum / N);
-      for (let i = 0; i < N; i++) if (comp[i] === best && nodeFoot[i]) grid.insert(i, g.lng[i], g.lat[i]);
+      for (let i = 0; i < N; i++) if (nodeFoot[i] && g.compSize[comp[i]] >= MAIN_COMPONENT) grid.insert(i, g.lng[i], g.lat[i]);
       g.grid = grid;
     }
     return g;
   }
 
-  /** Nearest node in the largest component that pedestrians can reach, or -1. */
+  /** Is this node on a town's street network (not a stray fragment)? */
+  isMain(k: number) {
+    return k >= 0 && k < this.nodeCount && this.compSize[this.comp[k]] >= MAIN_COMPONENT;
+  }
+
+  /** Nearest node pedestrians can reach on a town's street network, or -1. */
   nearestNode(lng: number, lat: number, maxM = 1500): number {
     if (!this.grid) return -1;
     return this.grid.nearest(lng, lat, maxM);

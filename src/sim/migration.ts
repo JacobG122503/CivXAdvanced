@@ -483,20 +483,22 @@ export function planTrip(sim: Sim, from: [number, number], to: [number, number],
   }
   const ic = sim.interCity;
   if (!ic.nodeCount) return null;
-  // Where the streets on screen meet the major roads (the same junctions in both networks).
-  const local = (i: number) => {
+  // Where the streets of each end's town meet the major roads (the same junctions in both networks).
+  const s0 = g.nearestNode(from[0], from[1], 400), d0 = onTarget ? g.nearestNode(to[0], to[1], 400) : -1;
+  if (s0 < 0 || (onTarget && d0 < 0)) return null;
+  const localIn = (i: number, c: number) => {
     const k = g.index.get(ic.osmIds[i]);
-    return k !== undefined && g.comp[k] === g.largest ? k : -1;
+    return k !== undefined && g.comp[k] === c ? k : -1;
   };
   let x = -1, xs = Infinity, y = -1, ys = Infinity;
   for (let i = 0; i < ic.nodeCount; i++) {
     const dFrom = fastDist(from[0], from[1], ic.lng[i], ic.lat[i]);
     const dTo = fastDist(to[0], to[1], ic.lng[i], ic.lat[i]);
-    if (dFrom < 15000 && dFrom + dTo < xs && local(i) >= 0) {
+    if (dFrom < 15000 && dFrom + dTo < xs && localIn(i, g.comp[s0]) >= 0) {
       xs = dFrom + dTo;
       x = i;
     }
-    if (onTarget && dTo < 15000 && dTo < ys && local(i) >= 0) {
+    if (onTarget && dTo < 15000 && dTo < ys && localIn(i, g.comp[d0]) >= 0) {
       ys = dTo;
       y = i;
     }
@@ -505,11 +507,11 @@ export function planTrip(sim: Sim, from: [number, number], to: [number, number],
   if (x < 0 || y < 0) return null;
   const coarse = ic.route(x, y);
   if (!coarse) return null;
-  const leg1 = streetRoute(sim, from, [ic.lng[x], ic.lat[x]], local(x));
+  const leg1 = streetRoute(sim, from, [ic.lng[x], ic.lat[x]], localIn(x, g.comp[s0]), s0);
   if (!leg1) return null;
   const parts = [leg1, coarse];
   if (onTarget) {
-    const leg3 = streetRoute(sim, [ic.lng[y], ic.lat[y]], to, undefined, local(y));
+    const leg3 = streetRoute(sim, [ic.lng[y], ic.lat[y]], to, d0, localIn(y, g.comp[d0]));
     if (!leg3) return null;
     parts.push(leg3);
   }
