@@ -226,6 +226,8 @@ export class Sim {
   skipTotal = 0;
   /** What the running skip covers ("2 years and 3 months"). */
   skipLabel = '';
+  /** The skip's report is up: the clock waits until it's closed. */
+  held = false;
   /** Counts what happens during a year skip, for the summary at the end. */
   tally: Tally | null = null;
   /** The world economy, businesses, town governments, yearly figures, life expectancy by income. */
@@ -1078,7 +1080,7 @@ export class Sim {
       this.advance(this.skipLeft, CONFIG.skipBudgetMs);
       this.skipLeft -= this.clock.t - t0;
       if (this.skipLeft <= 0) this.endSkip();
-    } else if (!this.clock.paused) this.advance((realMs / 1000) * this.clock.speed, 12);
+    } else if (!this.clock.paused && !this.held) this.advance((realMs / 1000) * this.clock.speed, 12);
     if (!this.isFast()) this.router.process(CONFIG.routeBudgetMs, (job, path) => this.onRoute(job.personId, job.target, path));
   }
 
@@ -1107,6 +1109,8 @@ export class Sim {
     if (this.tally) {
       this.post({ ...summarize(this, this.tally), label: this.skipLabel });
       this.tally = null;
+      // Time stands still while the report is up.
+      this.held = true;
     }
     // Resume from wherever the routine says everyone is now.
     this.settle(this.awake);
@@ -3846,6 +3850,7 @@ export class Sim {
 
   /** Replace the whole world with a saved one. Detail reloads from the IndexedDB cache. */
   load(s: Record<string, any>) {
+    this.held = false;
     if (s.format !== SAVE_FORMAT) throw new Error('Not a World Sim save file.');
     this.reset(s.seed ?? CONFIG.seed);
     // A resumed world runs at once: its people live on while their towns load in the background.
@@ -4255,6 +4260,7 @@ export class Sim {
   /** A new empty world whose start region is pinned. */
   newWorld(center: [number, number], seed = CONFIG.seed) {
     this.reset(seed);
+    this.held = false;
     this.started = true;
     // Nobody lives here yet, so nothing waits for the map: the clock starts now (the real date and
     // time) and streets and buildings fill in as they arrive.
@@ -4318,6 +4324,9 @@ export class Sim {
         this.beginSkip(secs);
         break;
       }
+      case 'summaryClosed':
+        this.held = false;
+        break;
       case 'cancelSkip':
         this.endSkip();
         break;

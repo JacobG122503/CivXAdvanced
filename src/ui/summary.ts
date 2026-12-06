@@ -58,6 +58,8 @@ function favorites(f: SkipFavs, stat: (v: string, k: string, delta?: string) => 
 export interface SummaryActions {
   selectPerson: (id: number) => void;
   openTown: (regionId: number) => void;
+  /** The report was closed (time moves again). */
+  closed: () => void;
 }
 
 /** The economy and society over the skip. */
@@ -86,7 +88,11 @@ export function initSummary(a: SummaryActions) {
   const el = document.getElementById('summary')!;
   const title = document.getElementById('sum-title')!;
   const body = document.getElementById('sum-body')!;
-  const close = () => el.classList.add('hidden');
+  const close = () => {
+    if (el.classList.contains('hidden')) return;
+    el.classList.add('hidden');
+    a.closed();
+  };
   document.getElementById('sum-close')!.onclick = close;
   el.onclick = (e) => {
     if (e.target === el) return close();

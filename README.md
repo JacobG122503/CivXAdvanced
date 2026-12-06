@@ -47,8 +47,8 @@ server gets a second one racing it after a few seconds; the first good answer wi
   evictions, towns' growth, age groups, popular baby names, common family names and notable people,
   and what happened to each of
   your favourites (partners, weddings, break-ups, children and grandchildren born, moves, work,
-  death). Every name and town in it opens its full view. `Esc` or ■ stops a skip early (the report
-  covers the years run).
+  death). Every name and town in it opens its full view. Time stands still while the report is up
+  and runs on once it's closed. `Esc` or ■ stops a skip early (the report covers the years run).
 - **Money and work.** Every person has a talent (partly from their parents), schooling (none, high
   school, bachelor's, master's, doctorate), an occupation from about 110 real jobs by sector and
   rank, pay set by the job, schooling, experience, talent and the country's income level (GDP at

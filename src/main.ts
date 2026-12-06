@@ -57,6 +57,7 @@ const summary = initSummary({
     tree.close();
     world.openPlace('town', id);
   },
+  closed: () => send({ type: 'summaryClosed' }),
 });
 const spawn = initSpawn();
 initDocks(['tools', 'inspector', 'hud']);
