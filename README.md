@@ -171,6 +171,9 @@ server gets a second one racing it after a few seconds; the first good answer wi
   room, by road (one route per destination town), and settles there. If everything nearby is full, the
   search widens to every known town at any distance; the set of known towns keeps growing outward as
   people spread.
+- **Zoomed out, everyone is still there.** From about zoom 8 every town with people in view is
+  loaded and lived in: people go about their day in all of them at once, and drive between them
+  on the roads. Close in, every street under the view loads, people or not.
 - **Towns out of view** keep every person: the same names, families, homes and jobs, with births,
   deaths, pairing, ageing and moves still running. Zooming back in puts each of them where their
   routine has them at that moment (at work at 11 am on a weekday, asleep at night), in the same
@@ -273,8 +276,10 @@ drive off the map after it reopens, arriving when they would have.
 first second, and a region that is still loading simply fills in when it arrives (a town is usually
 in within 2–5 s, the road network between towns in 10–20 s). People living there carry on
 meanwhile, and people spawned on a town that isn't in yet appear as soon as it is. A saved world
-resumes at once. Two downloads run side by side, and each Overpass request is raced across mirrors
-(a second one joins after a few seconds, or at once if the first fails). In the background, the
+resumes at once. Six towns download side by side, spread over the public servers, and the roads
+between towns on a lane of their own (also along every drive between towns that they don't reach
+yet); when only one or two are running, a slow request is raced on a second server after a few
+seconds. In the background, the
 loader also downloads the regions around everything active, the cells under a mid-zoom view and
 every town within 25 km into the cache, so zooming out or panning to a nearby town loads from disk.
 
@@ -314,9 +319,12 @@ person's story and family tree, and the world's records.
 | deck.gl layers from typed arrays, zoom LOD | `src/render/` |
 | UI panels: inspector, family tree (canvas), favourites and search, world stats and chronicle | `src/ui/` |
 
-**Scale comes from level of detail.** Every person is kept, everywhere, but only up to
-`maxActiveRegions` (4) regions have detail: the regions under a close camera, pinned regions, and
-the region of a followed person and their migration destination. People there walk, drive and
+**Scale comes from level of detail.** Every person is kept, everywhere, but only the regions in
+sight have detail: every town with people under the view from zoom 8 (`peopleZoom`), every region
+under a close camera, pinned regions, and the region of a followed person and their migration
+destination, nearest the middle of the view first, up to about `activeBuildings` (700,000)
+buildings. Towns that arrive together are taken in with one rebuild of the street network, a
+building keeps its street corner across rebuilds, and only towns near the view are drawn. People there walk, drive and
 follow their day minute by minute, and their life is checked monthly. Everyone else is dormant:
 they keep their home, job and school (remembered by building id even while that building isn't
 loaded) and their life is checked every three months (once a year while skipping), so a world of

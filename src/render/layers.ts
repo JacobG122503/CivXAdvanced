@@ -70,11 +70,18 @@ interface RegionGfx {
   p: RegionRenderPayload;
   colors: Uint8Array;
   roadColors: Uint8Array;
+  /**
+   * The layers' data, kept: a new data object makes deck.gl redo every polygon and path, so making
+   * one each frame for every town loaded costs whole frames once many are.
+   */
+  bData?: unknown;
+  rData?: unknown;
 }
 
 export class RenderState {
   regions = new Map<number, RegionGfx>();
   tiles = new Map<number, TileRenderPayload>();
+  private tileData = new Map<TileRenderPayload, unknown>();
   snapshot: SnapshotMsg | null = null;
   /** People on foot (or at a place) and people driving, as indices into the snapshot. */
   walk = { n: 0, idx: new Uint32Array(0), pos: new Float64Array(0), colors: new Uint8Array(0) };
@@ -96,6 +103,8 @@ export class RenderState {
     colorBy: 'stage',
   };
   zoom = 15;
+  /** What the map shows: [west, south, east, north]. */
+  view: [number, number, number, number] | null = null;
   /** The chosen start point while picking where a world begins. */
   pick: [number, number] | null = null;
   private version = 0;
@@ -141,13 +150,17 @@ export class RenderState {
       if (i < 0) continue;
       g.p.bKind[i] = kind;
       g.colors = this.buildingColors(g.p);
+      g.bData = undefined;
       this.version++;
       return;
     }
   }
 
   refreshBuildingColors() {
-    for (const g of this.regions.values()) g.colors = this.buildingColors(g.p);
+    for (const g of this.regions.values()) {
+      g.colors = this.buildingColors(g.p);
+      g.bData = undefined;
+    }
     this.version++;
   }
 
@@ -238,10 +251,16 @@ export class RenderState {
     // Inter-city network.
     if (t.interCity && this.zoom < 13.5) {
       for (const tile of this.tiles.values()) {
+        let data = this.tileData.get(tile);
+        if (!data) {
+          if (this.tileData.size > this.tiles.size * 2) this.tileData.clear();
+          data = { length: tile.count, startIndices: tile.start.subarray(0, tile.count), attributes: { getPath: { value: tile.coords, size: 2 } } };
+          this.tileData.set(tile, data);
+        }
         out.push(
           new PathLayer({
             id: `ic-${tile.tileId}`,
-            data: { length: tile.count, startIndices: tile.start.subarray(0, tile.count), attributes: { getPath: { value: tile.coords, size: 2 } } },
+            data,
             _pathType: 'open',
             getColor: [255, 130, 60, 150],
             getWidth: 1.6,
@@ -251,20 +270,24 @@ export class RenderState {
       }
     }
 
-    // Buildings and streets of ACTIVE regions.
+    // Buildings and streets of ACTIVE regions: close enough to see them, those in or near the view.
+    const vb = this.view;
+    const px = vb ? (vb[2] - vb[0]) * 0.5 : 0, py = vb ? (vb[3] - vb[1]) * 0.5 : 0;
     for (const [rid, g] of this.regions) {
+      if (!lod.buildings) break;
       const p = g.p;
+      if (vb && (p.bbox[2] < vb[0] - px || p.bbox[0] > vb[2] + px || p.bbox[3] < vb[1] - py || p.bbox[1] > vb[3] + py)) continue;
+      g.bData ??= {
+        length: p.bCount,
+        startIndices: p.bStart.subarray(0, p.bCount),
+        attributes: { getPolygon: { value: p.bCoords, size: 2 }, getFillColor: { value: g.colors, size: 4, normalized: true } },
+      };
       out.push(
         new SolidPolygonLayer({
           id: `bld-${rid}`,
-          data: {
-            length: p.bCount,
-            startIndices: p.bStart.subarray(0, p.bCount),
-            attributes: { getPolygon: { value: p.bCoords, size: 2 }, getFillColor: { value: g.colors, size: 4, normalized: true } },
-          },
+          data: g.bData,
           _normalize: false,
           pickable: true,
-          visible: lod.buildings,
           updateTriggers: { getFillColor: v },
         } as never),
       );
@@ -281,14 +304,15 @@ export class RenderState {
         );
       }
       if (t.roads && lod.roads) {
+        g.rData ??= {
+          length: p.roadCount,
+          startIndices: p.roadStart.subarray(0, p.roadCount),
+          attributes: { getPath: { value: p.roadCoords, size: 2 }, getColor: { value: g.roadColors, size: 4, normalized: true } },
+        };
         out.push(
           new PathLayer({
             id: `road-${rid}`,
-            data: {
-              length: p.roadCount,
-              startIndices: p.roadStart.subarray(0, p.roadCount),
-              attributes: { getPath: { value: p.roadCoords, size: 2 }, getColor: { value: g.roadColors, size: 4, normalized: true } },
-            },
+            data: g.rData,
             _pathType: 'open',
             getWidth: 1.5,
             widthUnits: 'pixels',

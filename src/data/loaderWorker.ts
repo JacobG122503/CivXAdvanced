@@ -25,9 +25,14 @@ interface Job {
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 const queue: Job[] = [];
-/** Main-lane jobs running now, and how many may run at once. */
+/**
+ * Main-lane jobs running now, and how many may run at once: spread over the public servers (each
+ * takes a request or two at a time from one user), so a zoomed-out view of many towns fills fast.
+ * Road tiles have a lane of their own, so they never wait behind towns.
+ */
 let running = 0;
-const LANES = 2;
+const LANES = 6;
+let tileRunning = false;
 let prefetchQueue: Job[] = [];
 let prefetching = false;
 /** Prefetch downloads in progress, by region id. */
@@ -40,11 +45,7 @@ ctx.onmessage = (e: MessageEvent) => {
   if (m.type === 'load') {
     if (queue.some((j) => j.kind === m.kind && j.id === m.id)) return;
     const job: Job = { kind: m.kind, id: m.id, bbox: m.bbox };
-    if (job.kind === 'region') {
-      const firstTile = queue.findIndex((j) => j.kind === 'tile');
-      if (firstTile >= 0) queue.splice(firstTile, 0, job);
-      else queue.push(job);
-    } else queue.push(job);
+    queue.push(job);
     pump();
   } else if (m.type === 'cancel') {
     const i = queue.findIndex((j) => j.kind === m.kind && j.id === m.id);
@@ -69,11 +70,22 @@ function status(job: Job, text: string, done?: number, total?: number) {
 }
 
 function pump() {
-  while (running < LANES && queue.length) void run(queue.shift()!);
+  if (!tileRunning) {
+    const i = queue.findIndex((j) => j.kind === 'tile');
+    if (i >= 0) {
+      tileRunning = true;
+      void run(queue.splice(i, 1)[0]);
+    }
+  }
+  while (running < LANES) {
+    const i = queue.findIndex((j) => j.kind === 'region');
+    if (i < 0) break;
+    running++;
+    void run(queue.splice(i, 1)[0]);
+  }
 }
 
 async function run(job: Job) {
-  running++;
   try {
     if (job.kind === 'region') {
       // Overture runs alongside the Overpass download; its progress shows once the streets are in.
@@ -97,7 +109,8 @@ async function run(job: Job) {
   } catch (err) {
     ctx.postMessage({ type: 'failed', kind: job.kind, id: job.id, reason: (err as Error).message });
   } finally {
-    running--;
+    if (job.kind === 'tile') tileRunning = false;
+    else running--;
     ctx.postMessage({ type: 'status', kind: job.kind, id: job.id, text: 'done', queued: queue.length });
     pump();
   }
@@ -158,7 +171,9 @@ async function fetchElements(job: Job): Promise<OsmElement[]> {
   }
   stage = 'osm';
   const q = job.kind === 'region' ? regionQuery(job.bbox) : tileQuery(job.bbox);
-  const text = await runOverpass(q, CONFIG.overpassEndpoints, (s) => status(job, s));
+  // A slow server gets company sooner when only a download or two is running (a busy one would
+  // only crowd the servers).
+  const text = await runOverpass(q, CONFIG.overpassEndpoints, (s) => status(job, s), 3, running > 2 ? 20000 : 4000);
   await idbPut(OSM_STORE, key, text);
   return JSON.parse(text).elements;
 }

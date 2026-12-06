@@ -2,8 +2,9 @@
  * The growing world: a registry of regions on a grid, which of them are ACTIVE, which super-tiles
  * of the inter-city network are loaded, and where migrants can go.
  *
- * Promotion: regions under a close camera, pinned regions, and the followed person's region
- * (and their migration destination) become ACTIVE, up to maxActiveRegions.
+ * Promotion: every town with people under the view (from far out), every region under a close
+ * camera, pinned regions, and the followed person's region (and their migration destination)
+ * become ACTIVE, nearest the middle of the view first, as far as memory allows.
  * Demotion: an ACTIVE region nobody wants for a few seconds collapses back to AGGREGATE.
  */
 import { CONFIG } from '../config';
@@ -249,23 +250,66 @@ export class RegionManager {
       }
     }
     const v = this.view;
-    if (v && v.zoom >= CONFIG.activateZoom) {
-      const cells = this.grid.cellsIn(v.bbox, 60);
-      cells.sort((a, b) => {
-        const ca = this.grid.center(a), cb = this.grid.center(b);
-        return fastDist(v.center[0], v.center[1], ca[0], ca[1]) - fastDist(v.center[0], v.center[1], cb[0], cb[1]);
+    if (v && v.zoom >= CONFIG.peopleZoom) {
+      // Everyone in sight: every town with people (or where people from them work and study) under
+      // the view, and close in every cell under it.
+      const [x0, y0, x1, y1] = v.bbox;
+      const cand = new Set<number>();
+      if (v.zoom >= CONFIG.activateZoom) for (const id of this.grid.cellsIn(v.bbox, 400)) cand.add(id);
+      for (const r of this.map.values()) {
+        if (!(r.occHomes > 0 || r.residents > 0 || this.workplaces.has(r.id))) continue;
+        const b = r.bbox;
+        if (b[2] < x0 || b[0] > x1 || b[3] < y0 || b[1] > y1) continue;
+        cand.add(r.id);
+      }
+      const list = [...cand].map((id) => {
+        const c = this.grid.center(id);
+        return { id, d: fastDist(v.center[0], v.center[1], c[0], c[1]) };
       });
-      for (const id of cells) {
-        if (want.size >= CONFIG.maxActiveRegions) break;
+      list.sort((a, b) => a.d - b.d);
+      let budget = CONFIG.activeBuildings;
+      for (const id of want) budget -= this.cost(id);
+      for (const { id } of list) {
+        if (want.has(id)) continue;
+        const c = this.cost(id);
+        if (c > budget) break;
+        budget -= c;
         want.add(id);
       }
     }
     return want;
   }
 
+  /** Buildings a region holds when loaded (a guess until it has been). */
+  private cost(id: number) {
+    const r = this.map.get(id);
+    return r?.bCount || 2500;
+  }
+
+  /** Regions where awake people work or study, in buildings not loaded now. */
+  private workplaces = new Set<number>();
+  private workplacesAt = 0;
+  private findWorkplaces(nowMs: number) {
+    if (nowMs < this.workplacesAt) return;
+    this.workplacesAt = nowMs + 5000;
+    const s = this.sim;
+    this.workplaces.clear();
+    for (const p of s.awake) {
+      if (p.workId != null && !s.buildings.has(p.workId)) {
+        const g = s.ghosts.get(p.workId);
+        if (g) this.workplaces.add(g.r);
+      }
+      if (p.schoolId != null && !s.buildings.has(p.schoolId)) {
+        const g = s.ghosts.get(p.schoolId);
+        if (g) this.workplaces.add(g.r);
+      }
+    }
+  }
+
   /** Promote / demote regions. Called about once a second with real time in ms. */
   update(nowMs: number) {
     if (!this.sim.started) return;
+    this.findWorkplaces(nowMs);
     const want = this.desired();
     for (const id of want) {
       const r = this.getOrCreate(id);
@@ -275,15 +319,17 @@ export class RegionManager {
         this.sim.post({ type: 'needRegion', id, bbox: r.bbox, label: r.label });
       }
     }
+    const drop: Region[] = [];
     for (const r of this.map.values()) {
       if (want.has(r.id) || nowMs - r.lastWanted <= CONFIG.demoteGraceSec * 1000) continue;
-      if (r.state === 'ACTIVE') this.sim.deactivateRegion(r);
+      if (r.state === 'ACTIVE') drop.push(r);
       else if (r.loading && !r.detail) {
         // Nobody needs it any more: drop the request (a download already running is discarded on arrival).
         r.loading = false;
         this.sim.post({ type: 'regionDeactivated', id: r.id });
       }
     }
+    this.sim.deactivateRegions(drop);
     this.frontier();
     if (nowMs >= this.nextPrefetch) {
       this.nextPrefetch = nowMs + 4000;
@@ -365,6 +411,34 @@ export class RegionManager {
         this.sim.post({ type: 'needTile', id: t, bbox: this.tileGrid.bbox(t) });
         return;
       }
+    }
+    // Then the major roads under every drive off the map they don't reach yet, nearest the view
+    // first, so every car between towns is on a road.
+    const c = this.view?.center;
+    let best = -1, bd = Infinity;
+    for (const hh of this.sim.transit) {
+      const legs = hh.plan?.legs;
+      if (!legs) continue;
+      for (const l of legs) {
+        if (!l.hidden || !l.raw) continue;
+        const a = l.raw[0], b = l.raw[l.raw.length - 1];
+        const n = Math.max(1, Math.ceil(Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])) / 0.2));
+        for (let i = 0; i <= n; i++) {
+          const x = a[0] + ((b[0] - a[0]) * i) / n, y = a[1] + ((b[1] - a[1]) * i) / n;
+          const t = this.tileGrid.idOf(x, y);
+          if (this.tilesLoaded.has(t) || this.tilesRequested.has(t) || (this.tileRetry.get(t) ?? 0) > performance.now()) continue;
+          const d = c ? fastDist(c[0], c[1], x, y) : 0;
+          if (d < bd) {
+            bd = d;
+            best = t;
+          }
+        }
+      }
+    }
+    if (best >= 0) {
+      this.tilesRequested.add(best);
+      this.tileOutstanding = best;
+      this.sim.post({ type: 'needTile', id: best, bbox: this.tileGrid.bbox(best) });
     }
   }
 

@@ -14,10 +14,15 @@ export const CONFIG = {
   /** Load inter-city tiles within this many degrees of any populated region. */
   tileFrontierDeg: 0.2,
 
-  /** At most this many regions hold individual people at once (pinned regions may exceed it). */
-  maxActiveRegions: 4,
-  /** Camera zoom at or above which the regions under the view become ACTIVE. */
+  /** Camera zoom at or above which every region under the view becomes ACTIVE (even empty ones). */
   activateZoom: 14,
+  /** Camera zoom at or above which every town with people under the view becomes ACTIVE. */
+  peopleZoom: 8,
+  /**
+   * About how many buildings may be loaded at once (memory): when the view holds more, the towns
+   * nearest its middle come first.
+   */
+  activeBuildings: 700000,
   /** Background downloads into the cache: neighbours, the view at mid zoom, and nearby towns. */
   prefetch: { max: 40, townKm: 25, minTownPop: 300 },
   /** An ACTIVE region nobody needs any more is demoted after this many real seconds. */

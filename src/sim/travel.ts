@@ -24,6 +24,8 @@ export interface Leg {
   at?: string;
   /** A drive off the road network we know: not drawn. */
   hidden?: boolean;
+  /** A drive's two ends before it was laid on the roads. */
+  raw?: LL[];
 }
 export interface Plan {
   mode: number;
@@ -31,6 +33,8 @@ export interface Plan {
   total: number;
   /** "Flying from Schiphol (AMS) to JFK (JFK)". */
   text: string;
+  /** The road network version its drives were laid on. */
+  icv?: number;
 }
 
 // ---- airports ----------------------------------------------------------------

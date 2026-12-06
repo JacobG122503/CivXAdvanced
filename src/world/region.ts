@@ -52,6 +52,8 @@ export class Region {
 
   // ACTIVE bookkeeping
   buildingIds: number[] = [];
+  /** Buildings the last time it was loaded (0: never), to budget what is loaded at once. */
+  bCount = 0;
   roads: RoadData | null = null;
   /** Households living here (in a building, or awaiting an address while not loaded). */
   occHomes = 0;

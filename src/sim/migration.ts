@@ -557,15 +557,18 @@ function roadBetween(sim: Sim, a: [number, number], b: [number, number]): [numbe
 
 /**
  * Off the map, the car parts of a trip follow the major roads (from the junction nearest the start
- * to the one nearest the end); a part the road network doesn't cover isn't drawn.
+ * to the one nearest the end); a part the roads loaded so far don't cover isn't drawn until they do
+ * (the roads under it are fetched).
  */
 function roadPlan(sim: Sim, plan: Plan): Plan {
   for (const l of plan.legs) {
-    if (l.how !== HOW.ROAD) continue;
-    const r = roadBetween(sim, l.pts[0], l.pts[l.pts.length - 1]);
-    if (r && r.length >= 2) l.pts = r;
-    else l.hidden = true;
+    if (l.how !== HOW.ROAD || (l.raw && !l.hidden)) continue;
+    l.raw ??= [l.pts[0], l.pts[l.pts.length - 1]];
+    const r = roadBetween(sim, l.raw[0], l.raw[1]);
+    l.hidden = !(r && r.length >= 2);
+    if (r && !l.hidden) l.pts = r;
   }
+  plan.icv = sim.interCity.version;
   return plan;
 }
 
@@ -682,6 +685,9 @@ export function transitPos(sim: Sim, hh: Household): { pos: [number, number]; do
       hh.mode = chooseMode(hh.id, haversine(a[0], a[1], b[0], b[1]) / 1000, econOf(sim, from).code, econOf(sim, t).code, a, b, false);
     }
     hh.plan = roadPlan(sim, makePlan(hh.mode, a, b));
+  } else if (hh.plan.icv !== sim.interCity.version && performance.now() < sim.replanUntil && hh.plan.legs.some((l) => l.hidden)) {
+    // More roads arrived: lay the drives that had none on them.
+    roadPlan(sim, hh.plan);
   }
   const q = planPos(hh.plan, done);
   return { pos: q.pos, done, heading: q.heading, how: q.how, at: q.at, hidden: q.hidden };

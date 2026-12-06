@@ -776,10 +776,18 @@ export class Sim {
   private rebuildWorld() {
     this.graphDirty = false;
     const roads = this.regions.active().filter((r) => r.detail && r.roads).map((r) => r.roads!);
+    const old = this.router.graph;
     const g = RoadGraph.build(roads, CONFIG.walkSpeed);
     this.router.setGraph(g);
     for (const b of this.buildings.values()) {
-      b.node = g.nearestNode(b.cx, b.cy, 1000);
+      // The street corner a building already had, if it's still on the network (looking it up
+      // again for every building is most of a rebuild once many towns are loaded).
+      let k = -1;
+      if (old && b.node >= 0 && b.node < old.nodeCount) {
+        const j = g.index.get(old.osmIds[b.node]);
+        if (j !== undefined && g.comp[j] === g.largest) k = j;
+      }
+      b.node = k >= 0 ? k : g.nearestNode(b.cx, b.cy, 1000);
       b.leisureNear = null;
     }
     this.rebuildIndex();
@@ -833,62 +841,91 @@ export class Sim {
    * everyone appears where their routine has them right now.
    */
   onRegionData(payload: RegionSimPayload) {
+    this.onRegionsData([payload]);
+  }
+
+  /** Downloads that arrived since the last step. */
+  private arrivals: RegionSimPayload[] = [];
+  private nextIntake = 0;
+
+  /**
+   * Towns' streets and buildings arrived (all that came since the last step, in one go): their
+   * residents take up their homes again (or are given one, if they moved there while it wasn't
+   * loaded), commuters reclaim their jobs and seats, and everyone appears where their routine has
+   * them right now.
+   */
+  onRegionsData(payloads: RegionSimPayload[]) {
     if (!this.started) {
-      // A download that finished after the world was cleared.
-      this.post({ type: 'regionDeactivated', id: payload.regionId });
+      // Downloads that finished after the world was cleared.
+      for (const p of payloads) this.post({ type: 'regionDeactivated', id: p.regionId });
       return;
     }
-    const r = this.regions.getOrCreate(payload.regionId);
-    r.loading = false;
-    const stale = !r.pinned && performance.now() - r.lastWanted > CONFIG.demoteGraceSec * 1000 + 2000;
-    if (stale || r.detail) {
-      if (!r.detail) this.post({ type: 'regionDeactivated', id: r.id });
-      return;
+    const fresh: Region[] = [];
+    for (const payload of payloads) {
+      const r = this.regions.getOrCreate(payload.regionId);
+      r.loading = false;
+      const stale = !r.pinned && performance.now() - r.lastWanted > CONFIG.demoteGraceSec * 1000 + 2000;
+      if (stale || r.detail) {
+        if (!r.detail) this.post({ type: 'regionDeactivated', id: r.id });
+        continue;
+      }
+      const list = buildingsFromPayload(r.id, payload.buildings);
+      r.buildingIds = [];
+      let homeCap = 0, jobCap = 0, schoolCap = 0;
+      for (const b of list) {
+        if (this.buildings.has(b.id)) continue;
+        this.buildings.set(b.id, b);
+        this.ghosts.delete(b.id);
+        r.buildingIds.push(b.id);
+        homeCap += b.homeCap;
+        jobCap += b.jobCap;
+        schoolCap += b.schoolCap;
+      }
+      r.bCount = Math.max(1, list.length);
+      r.roads = payload.roads;
+      // Homes built here since the world began: new flats in its residential buildings.
+      if (r.built > 0) addUnits(this, r, r.built, r.id);
+      r.homeCap = homeCap + r.built;
+      r.jobCap = jobCap;
+      r.schoolCap = schoolCap;
+      r.capKnown = true;
+      r.occJobs = 0;
+      r.state = 'ACTIVE';
+      r.detail = true;
+      this.regions.touchCapacity(r);
+      fresh.push(r);
     }
-    const list = buildingsFromPayload(r.id, payload.buildings);
-    r.buildingIds = [];
-    let homeCap = 0, jobCap = 0, schoolCap = 0;
-    for (const b of list) {
-      if (this.buildings.has(b.id)) continue;
-      this.buildings.set(b.id, b);
-      this.ghosts.delete(b.id);
-      r.buildingIds.push(b.id);
-      homeCap += b.homeCap;
-      jobCap += b.jobCap;
-      schoolCap += b.schoolCap;
-    }
-    r.roads = payload.roads;
-    // Homes built here since the world began: new flats in its residential buildings.
-    if (r.built > 0) addUnits(this, r, r.built, r.id);
-    r.homeCap = homeCap + r.built;
-    r.jobCap = jobCap;
-    r.schoolCap = schoolCap;
-    r.capKnown = true;
-    r.occJobs = 0;
-    r.state = 'ACTIVE';
-    r.detail = true;
+    if (!fresh.length) return;
     this.regions.activeChanged();
-    this.regions.touchCapacity(r);
+    this.graphDirty = false;
     this.rebuildWorld();
 
-    const mine = new Set(r.buildingIds);
-    // Households living here take their own homes back; newcomers get the free ones.
-    const pending: Household[] = [];
+    const ids = new Map<number, Region>();
+    for (const r of fresh) ids.set(r.id, r);
+    const mine = new Map<number, Region>();
+    for (const r of fresh) for (const id of r.buildingIds) mine.set(id, r);
+    // Households living there take their own homes back; newcomers get the free ones.
+    const pending = new Map<Region, Household[]>();
     for (const hh of this.households.values()) {
       if (hh.reservedHome != null && mine.has(hh.reservedHome)) this.buildings.get(hh.reservedHome)!.reserved++;
-      if (hh.regionId !== r.id || hh.migrating) continue;
+      const r = hh.regionId != null ? ids.get(hh.regionId) : undefined;
+      if (!r || hh.migrating) continue;
       const b = hh.homeId != null ? this.buildings.get(hh.homeId) : undefined;
       if (b && b.regionId === r.id && b.has(ROLE.HOME) && b.homeCap - b.households.size > 0) {
         b.households.add(hh.id);
         this.touchFree(b);
-      } else pending.push(hh);
+      } else {
+        let l = pending.get(r);
+        if (!l) pending.set(r, (l = []));
+        l.push(hh);
+      }
     }
-    if (pending.length) {
+    for (const [r, list] of pending) {
       const vacant = r.buildingIds.map((id) => this.buildings.get(id)!).filter((b) => b.has(ROLE.HOME) && b.homesFree > 0);
       const rng = Rng.fromHash(this.seed, r.id, this.clock.day);
       rng.shuffle(vacant);
       let vi = 0;
-      for (const hh of pending) {
+      for (const hh of list) {
         while (vi < vacant.length && vacant[vi].homesFree <= 0) vi++;
         const b = vacant[vi];
         if (b) {
@@ -900,16 +937,20 @@ export class Sim {
         }
       }
     }
-    // Jobs and seats in this town's buildings, wherever their holders live.
+    // Jobs and seats in these towns' buildings, wherever their holders live.
     const woken: Person[] = [];
+    const count = new Map<number, number>();
     for (const p of this.alive) {
-      if (p.workId != null && mine.has(p.workId)) {
-        const b = this.buildings.get(p.workId)!;
-        if (b.workers.size < b.jobCap) {
-          b.workers.add(p.id);
-          r.occJobs++;
-          this.touchFree(b);
-        } else p.workId = null;
+      if (p.workId != null) {
+        const r = mine.get(p.workId);
+        if (r) {
+          const b = this.buildings.get(p.workId)!;
+          if (b.workers.size < b.jobCap) {
+            b.workers.add(p.id);
+            r.occJobs++;
+            this.touchFree(b);
+          } else p.workId = null;
+        }
       }
       if (p.schoolId != null && mine.has(p.schoolId)) {
         const b = this.buildings.get(p.schoolId)!;
@@ -918,7 +959,10 @@ export class Sim {
           this.touchFree(b);
         } else p.schoolId = null;
       }
-      if (p.regionId === r.id && p.state !== 'MIGRATING') woken.push(p);
+      if (p.regionId != null && ids.has(p.regionId) && p.state !== 'MIGRATING') {
+        woken.push(p);
+        count.set(p.regionId, (count.get(p.regionId) ?? 0) + 1);
+      }
     }
     for (const p of woken) {
       const hh = p.householdId != null ? this.households.get(p.householdId) : undefined;
@@ -929,29 +973,42 @@ export class Sim {
     for (const p of woken) if (p.aslot >= 0 && (p.workPending || p.schoolPending || p.workId == null || p.schoolId == null)) this.ensureAssignments(p);
     // They appear wherever their routine has them right now: at work, at school, at home.
     this.settle(woken);
-    if (woken.length) r.everPopulated = true;
     this.singlesStale = true;
-    this.post({ type: 'regionActivated', id: r.id, bbox: r.bbox, label: this.label(r), hydrated: woken.length, buildings: list.length });
-    const waiting = this.pendingSpawns.get(r.id);
-    if (waiting) {
-      this.pendingSpawns.delete(r.id);
-      for (const m of waiting) this.spawn(m);
+    for (const r of fresh) {
+      const n = count.get(r.id) ?? 0;
+      if (n) r.everPopulated = true;
+      this.post({ type: 'regionActivated', id: r.id, bbox: r.bbox, label: this.label(r), hydrated: n, buildings: r.buildingIds.length });
+      const waiting = this.pendingSpawns.get(r.id);
+      if (waiting) {
+        this.pendingSpawns.delete(r.id);
+        for (const m of waiting) this.spawn(m);
+      }
     }
   }
 
-  /**
-   * Nobody is looking at a town any more: its streets and buildings leave memory, and its people
-   * live on dormant (the buildings they use are remembered by position and name).
-   */
   deactivateRegion(r: Region) {
-    for (const id of r.buildingIds) {
-      const b = this.buildings.get(id);
-      if (b && (b.households.size || b.workers.size || b.students.size)) this.ghosts.set(id, { x: b.cx, y: b.cy, r: r.id, label: this.buildingLabel(id) });
+    this.deactivateRegions([r]);
+  }
+
+  /**
+   * Nobody is looking at these towns any more: their streets and buildings leave memory, and their
+   * people live on dormant (the buildings they use are remembered by position and name).
+   */
+  deactivateRegions(list: Region[]) {
+    if (!list.length) return;
+    const ids = new Set<number>();
+    const mine = new Set<number>();
+    for (const r of list) {
+      ids.add(r.id);
+      for (const id of r.buildingIds) {
+        mine.add(id);
+        const b = this.buildings.get(id);
+        if (b && (b.households.size || b.workers.size || b.students.size)) this.ghosts.set(id, { x: b.cx, y: b.cy, r: r.id, label: this.buildingLabel(id) });
+      }
     }
-    const mine = new Set(r.buildingIds);
     for (const p of [...this.awake]) {
       if (p.state === 'MIGRATING') continue;
-      if (p.regionId === r.id) {
+      if (p.regionId != null && ids.has(p.regionId)) {
         // Wherever they are in the routine, they're there now.
         if (p.path) this.arrive(p);
         if (p.at != null) {
@@ -968,18 +1025,20 @@ export class Sim {
       if (p.at != null && mine.has(p.at)) p.away = true;
     }
     for (const hh of this.households.values()) if (hh.reservedHome != null && mine.has(hh.reservedHome)) hh.reservedHome = null;
-    for (const id of r.buildingIds) this.buildings.delete(id);
-    r.buildingIds = [];
-    r.roads = null;
-    r.detail = false;
-    r.loading = false;
-    r.state = r.occHomes > 0 ? 'AGGREGATE' : 'UNLOADED';
+    for (const r of list) {
+      for (const id of r.buildingIds) this.buildings.delete(id);
+      r.buildingIds = [];
+      r.roads = null;
+      r.detail = false;
+      r.loading = false;
+      r.state = r.occHomes > 0 ? 'AGGREGATE' : 'UNLOADED';
+      r.occJobs = 0;
+    }
     this.regions.activeChanged();
-    r.occJobs = 0;
-    for (const p of [...this.awake]) if (p.regionId === r.id && p.state !== 'MIGRATING') this.refreshAwake(p);
-    this.graphDirty = true;
+    for (const p of [...this.awake]) if (p.regionId != null && ids.has(p.regionId) && p.state !== 'MIGRATING') this.refreshAwake(p);
+    // The street network is rebuilt once for them all.
     this.rebuildWorld();
-    this.post({ type: 'regionDeactivated', id: r.id });
+    for (const r of list) this.post({ type: 'regionDeactivated', id: r.id });
   }
 
   onTileData(t: TilePayload) {
@@ -1001,6 +1060,14 @@ export class Sim {
     if (this.interCity.dirty && (!this.isFast() || performance.now() - this.icBuiltAt > 15000)) {
       this.interCity.rebuild();
       this.icBuiltAt = performance.now();
+    }
+    // Towns that arrived, together: each intake rebuilds the street network, so with many coming in
+    // (zoomed out) they're gathered for a moment rather than taken one by one.
+    if (this.arrivals.length && performance.now() >= this.nextIntake) {
+      const t0 = performance.now();
+      this.onRegionsData(this.arrivals.splice(0));
+      const took = performance.now() - t0;
+      this.nextIntake = performance.now() + Math.min(3000, took * 3);
     }
     if (this.graphDirty) this.rebuildWorld();
     else if (this.indexDirty) this.rebuildIndex();
@@ -1663,8 +1730,20 @@ export class Sim {
   // Output to the main thread
   // =====================================================================
 
+  /** Real time until which drives off the map may be laid on newly arrived roads (per snapshot). */
+  replanUntil = 0;
+
   postSnapshot() {
+    this.replanUntil = performance.now() + 6;
     const A = this.awake;
+    // Only those in or near the view are drawn (everyone moves on all the same).
+    const v = this.regions.view;
+    let vx0 = -Infinity, vy0 = -Infinity, vx1 = Infinity, vy1 = Infinity;
+    if (v) {
+      const px = (v.bbox[2] - v.bbox[0]) * 0.25, py = (v.bbox[3] - v.bbox[1]) * 0.25;
+      if (v.zoom < CONFIG.peopleZoom) vx0 = vy0 = Infinity;
+      else [vx0, vy0, vx1, vy1] = [v.bbox[0] - px, v.bbox[1] - py, v.bbox[2] + px, v.bbox[3] + py];
+    }
     const cap = A.length;
     const pos = new Float64Array(cap * 2);
     const meta = new Uint8Array(cap);
@@ -1705,9 +1784,13 @@ export class Sim {
       }
       p.x = pos[i * 2];
       p.y = pos[i * 2 + 1];
+      if (p.id === this.followId) follow = [p.x, p.y];
+      if (p.x < vx0 || p.x > vx1 || p.y < vy0 || p.y > vy1) {
+        n--;
+        continue;
+      }
       meta[i] = STAGE_IDX[p.lifeStage] | (STATES.indexOf(p.state) << 3) | car;
       ids[i] = p.id;
-      if (p.id === this.followId) follow = [p.x, p.y];
     }
     // Households moving between towns off the map: a car on the road, a plane in the air.
     const T = this.transit;
@@ -4123,7 +4206,8 @@ export class Sim {
         this.setView({ bbox: m.bbox, zoom: m.zoom, center: m.center });
         break;
       case 'regionData':
-        this.onRegionData(m.payload);
+        // Taken in with the others that arrive before the next step, in one go.
+        this.arrivals.push(m.payload);
         break;
       case 'regionFailed':
         this.regions.loadFailed(m.id, performance.now());

@@ -602,6 +602,8 @@ function sendView() {
 }
 map.on('move', () => {
   rs.zoom = map.getZoom();
+  const vb = map.getBounds();
+  rs.view = [vb.getWest(), vb.getSouth(), vb.getEast(), vb.getNorth()];
   dirty = true;
   clearTimeout(viewTimer);
   viewTimer = window.setTimeout(sendView, 250);
