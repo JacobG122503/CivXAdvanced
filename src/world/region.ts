@@ -46,6 +46,8 @@ export class Region {
   /** The town name without accents or case: spellings that differ only so are one town. */
   townKey?: string;
   country?: number;
+  /** State, province or other first-level division ('' if unknown), worked out on first use. */
+  admin?: string;
   placePop = 0;
   placeLng: number;
   placeLat: number;

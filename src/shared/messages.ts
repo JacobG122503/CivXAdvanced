@@ -452,6 +452,8 @@ export interface PlaceStatsMsg {
   mode: 'living' | 'registry';
   name: string;
   country: string;
+  /** The town's state (province, ...), '' if unknown. */
+  state?: string;
   countryId: number;
   date: string;
   regions: number;
@@ -590,6 +592,7 @@ export interface SkipSummaryMsg {
     elections: number;
     hospital: number;
     crimes: number;
+    murders: number;
     convictions: number;
     jailed: number;
     homesBuilt: number;

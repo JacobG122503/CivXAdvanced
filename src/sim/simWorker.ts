@@ -6,6 +6,8 @@ import { Sim } from './sim';
 import type { AnyMsg } from '../shared/messages';
 import { Gazetteer } from '../world/gazetteer';
 import citiesUrl from '../data/cities.bin?url';
+import statesUrl from '../data/us-states.json?url';
+import { usStates } from '../world/usStates';
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 const sim = new Sim((msg, transfer) => ctx.postMessage(msg, transfer ?? []));
@@ -23,9 +25,17 @@ function run(m: AnyMsg) {
 
 // The world's cities come first: a save loaded before them would name its towns without them.
 let queue: AnyMsg[] | null = [];
-fetch(citiesUrl)
-  .then((r) => r.arrayBuffer())
-  .then((b) => sim.setGazetteer(new Gazetteer(b)))
+Promise.all([
+  fetch(citiesUrl).then((r) => r.arrayBuffer()),
+  fetch(statesUrl)
+    .then((r) => r.json())
+    .catch(() => null),
+])
+  .then(([b, states]) => {
+    const g = new Gazetteer(b);
+    if (states) g.setUsStates(usStates(states));
+    sim.setGazetteer(g);
+  })
   .catch((err) => console.error('cities', err))
   .finally(() => {
     const q = queue!;

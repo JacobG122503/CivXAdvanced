@@ -174,7 +174,8 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
   }
   healthCheck(sim, p, age, months);
   if (age >= 14) socialLife(sim, p, age, months);
-  if (age >= 15 && p.slot >= 0) crimeCheck(sim, p, age, months);
+  // Everyone counts towards the rates (per head); only those old enough offend.
+  if (p.slot >= 0) crimeCheck(sim, p, age, months);
   if (p.prisonUntil) return;
   // Round birthdays from 100 on make the chronicle.
   if (age >= 100 && age % 5 === 0 && Math.floor((today - months * 30.4 - p.birthDay) / YEAR_DAYS) < age) sim.centenarian(p, age);

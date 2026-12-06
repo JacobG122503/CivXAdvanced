@@ -83,6 +83,10 @@ export const EV = {
   MET: 34,
   /** Fought with the other heirs over an estate; arg = whose. */
   FEUD: 35,
+  /** Killed someone (murder or manslaughter); arg = their id. */
+  KILLED: 36,
+  /** Was killed by someone; arg = their id. */
+  MURDERED: 37,
 } as const;
 
 type Int32Col = 'birth' | 'death' | 'mother' | 'father' | 'partner' | 'first' | 'last' | 'bornIn' | 'diedIn' | 'kidHead' | 'nextM' | 'nextF' | 'evHead';

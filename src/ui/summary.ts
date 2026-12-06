@@ -74,6 +74,7 @@ function society(x: SkipSummaryMsg['society'], stat: (v: string, k: string, d?: 
     ${stat(fmt(x.bankrupt), 'went bust')}
     ${stat(fmt(x.elections), 'elections')}
     ${stat(fmt(x.crimes), 'crimes')}
+    ${x.murders ? stat(fmt(x.murders), x.murders === 1 ? 'murder' : 'murders') : ''}
     ${stat(fmt(x.jailed), 'sent to prison')}
     ${stat(fmt(x.hospital), 'hospital stays')}
     ${x.homesBuilt ? stat(fmt(x.homesBuilt), 'homes built') : ''}

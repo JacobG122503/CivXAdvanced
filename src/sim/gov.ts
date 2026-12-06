@@ -54,13 +54,21 @@ export interface Gov {
   hist: TownHistory;
 }
 
-export const govKey = (sim: Sim, r: Region) => `${sim.label(r)}\u0000${sim.countryOf(r)}`;
+export const govKey = (sim: Sim, r: Region) => sim.townKey(r);
 
 /** The government of the town a region belongs to (set up on first use). */
 export function govOf(sim: Sim, r: Region): Gov {
   const k = govKey(sim, r);
   if (r.gov && r.gov.key === k) return r.gov;
   let g = sim.govs.get(k);
+  // Saved before towns knew their state: the government keyed by name and country alone carries on.
+  const old = `${sim.label(r)}\u0000${sim.countryOf(r)}`;
+  if (!g && sim.govs.has(old)) {
+    g = sim.govs.get(old)!;
+    sim.govs.delete(old);
+    g.key = k;
+    sim.govs.set(k, g);
+  }
   if (!g) {
     g = {
       key: k, town: sim.label(r), country: sim.countryOf(r), region: r.id,
@@ -101,7 +109,8 @@ function platform(sim: Sim, g: Gov, p: Person) {
   if (has(p, TRAIT.RECKLESS)) s[AREA.POLICE] -= 0.06;
   if (p.owns) tax -= 0.005;
   // A town with much crime wants police.
-  if (g.residents > 0 && g.crimesLast / g.residents > 0.01) s[AREA.POLICE] += 0.1;
+  // More crime than a typical US town (about 4 offences per 100 people a year): more for police.
+  if (g.residents > 0 && g.crimesLast / g.residents > 0.05) s[AREA.POLICE] += 0.1;
   for (let i = 0; i < 4; i++) s[i] = Math.max(0.05, s[i] + (rng.next() - 0.5) * 0.06);
   const sum = s.reduce((a, b) => a + b, 0);
   g.spend = s.map((v) => v / sum);
@@ -128,7 +137,7 @@ export function election(sim: Sim, g: Gov) {
     cands.push({ p: q, s: standing(q, f) });
   }
   const mayor = g.mayor ? sim.persons.get(g.mayor) : undefined;
-  if (mayor && mayor.slot >= 0 && mayor.regionId >= 0 && sim.label(sim.regions.get(mayor.regionId)!) === g.town && !cands.some((c) => c.p === mayor) && mayor.prisonUntil <= today) {
+  if (mayor && mayor.slot >= 0 && mayor.regionId >= 0 && govKey(sim, sim.regions.get(mayor.regionId)!) === g.key && !cands.some((c) => c.p === mayor) && mayor.prisonUntil <= today) {
     // Incumbents run again (most of them), helped by good times.
     if (sim.rng.chance(0.8)) cands.push({ p: mayor, s: standing(mayor, 2) + (sim.market.phase === 2 ? -0.2 : 0.5) });
   }

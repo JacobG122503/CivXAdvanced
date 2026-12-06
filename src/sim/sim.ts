@@ -560,12 +560,53 @@ export class Sim {
     return this.gaz ? this.gaz.countryName(this.countryOf(r)) : '';
   }
 
-  /** "Wilton, United States". */
+  /**
+   * The state (province, ...) of the town a region belongs to ('' if unknown): where its own place
+   * is, or, for countryside named after the nearest city, where that city is (fields across the
+   * river from a town are still that town's).
+   */
+  stateName(r: Region): string {
+    if (r.admin == null) {
+      if (!this.gaz) return '';
+      let x = r.placeLng, y = r.placeLat;
+      if (!r.placeName) {
+        // The city it's named after (the nearest of that name), else the nearest one.
+        const name = this.label(r);
+        let i = -1, best = 40;
+        this.gaz.within(r.placeLng, r.placeLat, 40, (j, km) => {
+          if (km < best && this.gaz!.names[j] === name) {
+            best = km;
+            i = j;
+          }
+        });
+        if (i < 0) i = this.gaz.nearest(r.placeLng, r.placeLat, 15);
+        if (i >= 0) {
+          x = this.gaz.lng[i];
+          y = this.gaz.lat[i];
+        }
+      }
+      r.admin = this.gaz.stateAt(x, y);
+    }
+    return r.admin;
+  }
+
+  /** "Iowa, United States". */
+  area(r: Region): string {
+    const s = this.stateName(r), c = this.countryName(r);
+    return s && c ? `${s}, ${c}` : s || c;
+  }
+
+  /** One town: its name in one state of one country (there are Wiltons in Iowa and Connecticut). */
+  townKey(r: Region): string {
+    return `${this.label(r)}\u0000${this.countryOf(r)}\u0000${this.stateName(r)}`;
+  }
+
+  /** "Wilton, Iowa, United States". */
   where(regionId: number): string {
     const r = this.regions.get(regionId);
     if (!r) return '';
-    const c = this.countryName(r);
-    return c ? `${this.label(r)}, ${c}` : this.label(r);
+    const a = this.area(r);
+    return a ? `${this.label(r)}, ${a}` : this.label(r);
   }
 
   /** The region a mover settles in when heading for gazetteer city i (estimated if never seen). */
@@ -1488,7 +1529,7 @@ export class Sim {
       if (r.residents <= 0) continue;
       const ci = this.countryOf(r);
       countries.add(ci);
-      towns.add(`${this.label(r)}\u0000${ci}`);
+      towns.add(this.townKey(r));
     }
     this.cen = { n: this.alive.length, stages: st, ageSum, adults, employed, migrating, countries: countries.size, towns: towns.size, at: performance.now() };
     this.milestones();
@@ -1997,7 +2038,7 @@ export class Sim {
     for (const r of list) {
       if (r.residents <= 0) continue;
       const name = this.label(r);
-      const key = `${name}\u0000${this.countryOf(r)}`;
+      const key = this.townKey(r);
       // The cell holding the town's own place point (the biggest one) stands for it.
       const rank = r.placePop > 0 ? r.placePop + 1e9 : r.residents;
       const t = tm.get(key);
@@ -2240,6 +2281,13 @@ export class Sim {
       else if (e.kind === EV.PRISON) text = `Sent to prison: ${reg.strings[e.arg]}`;
       else if (e.kind === EV.RELEASED) text = 'Released from prison';
       else if (e.kind === EV.VICTIM) text = `Victim of ${reg.strings[e.arg]}`;
+      else if (e.kind === EV.KILLED && reg.known(e.arg)) {
+        text = 'Killed';
+        refs = [this.ref(e.arg)];
+      } else if (e.kind === EV.MURDERED && reg.known(e.arg)) {
+        text = 'Killed by';
+        refs = [this.ref(e.arg)];
+      }
       else if (e.kind === EV.MET) {
         text = `Met their partner ${MET_TEXT[e.arg] ?? ''}`;
         refs = undefined;
@@ -2683,11 +2731,10 @@ export class Sim {
       if (r.residents <= 0) continue;
       const ci = this.countryOf(r);
       countries.set(ci, (countries.get(ci) ?? 0) + r.residents);
-      const name = this.label(r);
-      const key = `${name}\u0000${ci}`;
+      const key = this.townKey(r);
       const t = towns.get(key);
       if (t) t.n += r.residents;
-      else towns.set(key, { n: r.residents, id: r.id, country: this.gaz?.countryName(ci) ?? '' });
+      else towns.set(key, { n: r.residents, id: r.id, country: this.area(r) });
     }
     // Records across everyone who ever lived.
     let mostKids = 0, mostKidsId = 0, mostMoves = 0, mostMovesId = 0;
@@ -2912,10 +2959,10 @@ export class Sim {
       if (!r) continue;
       const ci = this.countryOf(r);
       countries.add(ci);
-      const key = `${this.label(r)}\u0000${ci}`;
+      const key = this.townKey(r);
       const t = towns.get(key);
       if (t) t.count++;
-      else towns.set(key, { name: this.label(r), country: this.gaz?.countryName(ci) ?? '', count: 1, id: r.id });
+      else towns.set(key, { name: this.label(r), country: this.area(r), count: 1, id: r.id });
     }
     let livingDesc = 0;
     for (const d of desc) if (reg.death[d] === ALIVE) livingDesc++;
@@ -2946,7 +2993,8 @@ export class Sim {
       name = this.label(r0);
       ci = this.countryOf(r0);
       first = r0;
-      for (const r of this.regions.all()) if ((r.everPopulated || r.residents > 0 || r === r0) && this.countryOf(r) === ci && this.label(r) === name) set.add(r.id);
+      const key = this.townKey(r0);
+      for (const r of this.regions.all()) if ((r.everPopulated || r.residents > 0 || r === r0) && this.countryOf(r) === ci && this.label(r) === name && this.townKey(r) === key) set.add(r.id);
     } else {
       ci = id;
       name = this.gaz?.countryName(ci) || 'Unknown';
@@ -3175,6 +3223,7 @@ export class Sim {
       mode: 'living',
       name,
       country: kind === 'town' ? this.gaz?.countryName(ci) ?? '' : '',
+      state: kind === 'town' && first ? this.stateName(first) : '',
       countryId: ci,
       date: this.clock.format(),
       regions: set?.size ?? 0,
@@ -3225,9 +3274,9 @@ export class Sim {
       const r = this.regions.get(rid);
       if (!r) continue;
       const nm = this.label(r), c = this.countryOf(r);
-      const key = `${nm}\u0000${c}`;
+      const key = this.townKey(r);
       const t = tm.get(key);
-      if (!t) tm.set(key, { name: nm, country: this.gaz?.countryName(c) ?? '', count: n, id: rid, best: n });
+      if (!t) tm.set(key, { name: nm, country: this.area(r), count: n, id: rid, best: n });
       else {
         t.count += n;
         if (n > t.best) {
@@ -3565,7 +3614,7 @@ export class Sim {
       type: 'regionInfo',
       id,
       label: this.label(r),
-      country: this.countryName(r),
+      country: this.area(r),
       state: r.state,
       pinned: r.pinned,
       loading: r.loading,

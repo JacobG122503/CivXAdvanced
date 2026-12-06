@@ -21,6 +21,16 @@ try {
   regionNames = null;
 }
 
+/** Even-odd point in ring (flat [x0, y0, x1, y1, ...]). */
+function inRing(x: number, y: number, r: Float64Array) {
+  let inside = false;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+    const xi = r[i], yi = r[i + 1], xj = r[j], yj = r[j + 1];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
 /** Population weight used when choosing among cities: big cities pull more, but not linearly. */
 const pull = (pop: number) => Math.pow(pop, 0.9);
 
@@ -38,6 +48,9 @@ export class Gazetteer {
   readonly country: Uint16Array;
   readonly codes: string[];
   readonly names: string[];
+  /** Each city's state, province or other first-level division (index into stateNames, 0xffff = none). */
+  readonly state: Uint16Array;
+  readonly stateNames: string[];
   private cells = new Map<number, Cell>();
   private fine = new Map<number, number[]>();
   /** Cumulative pull over all cities, and per country. */
@@ -65,6 +78,16 @@ export class Gazetteer {
     this.country = new Uint16Array(buf.slice(o, o + n * 2));
     o += (n * 2 + 3) & ~3;
     this.names = new TextDecoder().decode(new Uint8Array(buf, o, nameBytes)).split('\n');
+    o += (nameBytes + 3) & ~3;
+    if (buf.byteLength >= o + n * 2 + 4) {
+      this.state = new Uint16Array(buf.slice(o, o + n * 2));
+      o += (n * 2 + 3) & ~3;
+      const sb = dv.getUint32(o, true);
+      this.stateNames = new TextDecoder().decode(new Uint8Array(buf, o + 4, sb)).split('\n');
+    } else {
+      this.state = new Uint16Array(n).fill(0xffff);
+      this.stateNames = [];
+    }
 
     const lists = new Map<number, number[]>();
     const perCountry: number[][] = this.codes.map(() => []);
@@ -135,13 +158,60 @@ export class Gazetteer {
     return best;
   }
 
-  /** Country (index into codes) at a point: that of the nearest city within reach, else -1. */
-  countryAt(lng: number, lat: number): number {
+  /** The nearest city within reach of a point (-1 in the middle of nowhere). */
+  cityAt(lng: number, lat: number): number {
     for (const km of [40, 150, 600]) {
       const i = this.nearest(lng, lat, km);
-      if (i >= 0) return this.country[i];
+      if (i >= 0) return i;
     }
     return -1;
+  }
+
+  /** Country (index into codes) at a point: that of the nearest city within reach, else -1. */
+  countryAt(lng: number, lat: number): number {
+    const i = this.cityAt(lng, lat);
+    return i >= 0 ? this.country[i] : -1;
+  }
+
+  /**
+   * State, province or other first-level division at a point ('' if unknown): inside the US by the
+   * state lines themselves (towns on a river between two states are common), elsewhere that of the
+   * nearest city.
+   */
+  stateAt(lng: number, lat: number): string {
+    for (const s of this.usStates) {
+      if (lng < s.minX || lng > s.maxX || lat < s.minY || lat > s.maxY) continue;
+      let inside = false;
+      for (const ring of s.rings) if (inRing(lng, lat, ring)) inside = !inside;
+      if (inside) return s.name;
+    }
+    const i = this.cityAt(lng, lat);
+    const s = i >= 0 ? this.state[i] : 0xffff;
+    return s === 0xffff ? '' : this.stateNames[s] ?? '';
+  }
+
+  /** US state outlines (us-atlas, from the Census Bureau's boundaries), as lon/lat rings. */
+  private usStates: { name: string; rings: Float64Array[]; minX: number; minY: number; maxX: number; maxY: number }[] = [];
+
+  setUsStates(states: { name: string; polygons: number[][][][] }[]) {
+    this.usStates = states.map((s) => {
+      const rings: Float64Array[] = [];
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const poly of s.polygons)
+        for (const ring of poly) {
+          const a = new Float64Array(ring.length * 2);
+          ring.forEach(([x, y], k) => {
+            a[k * 2] = x;
+            a[k * 2 + 1] = y;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          });
+          rings.push(a);
+        }
+      return { name: s.name, rings, minX, minY, maxX, maxY };
+    });
   }
 
   countryName(ci: number): string {

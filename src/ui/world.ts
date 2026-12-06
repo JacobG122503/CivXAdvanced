@@ -618,7 +618,7 @@ export function initWorld(a: WorldActions) {
     body.querySelector('#place-name')!.textContent = p.name;
     body.querySelector('#place-sub')!.innerHTML =
       p.kind === 'town'
-        ? `Town${p.country ? ` in <a class="link" data-country="${p.countryId}">${esc(p.country)}</a>` : ''}${p.regions > 1 ? ` · ${p.regions} areas` : ''}`
+        ? `Town${p.country ? ` in ${p.state ? `${esc(p.state)}, ` : ''}<a class="link" data-country="${p.countryId}">${esc(p.country)}</a>` : ''}${p.regions > 1 ? ` · ${p.regions} areas` : ''}`
         : p.kind === 'country'
           ? `Country · ${num(p.towns.length)} ${p.towns.length === 1 ? 'town' : 'towns'} with people`
           : p.mode === 'registry'

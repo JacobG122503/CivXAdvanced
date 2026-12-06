@@ -10,6 +10,7 @@ import { CONFIG } from '../src/config';
 import { parseRegion, parseTile } from '../src/data/parse';
 import { Grid } from '../src/shared/geo';
 import { Gazetteer } from '../src/world/gazetteer';
+import { usStates } from '../src/world/usStates';
 import { Sim } from '../src/sim/sim';
 import { DAY, YEAR_DAYS } from '../src/sim/clock';
 import { MODE } from '../src/world/roadGraph';
@@ -41,7 +42,9 @@ const center = ((): [number, number] => {
 sim.newWorld(center);
 {
   const b = readFileSync(new URL('../src/data/cities.bin', import.meta.url));
-  sim.setGazetteer(new Gazetteer(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)));
+  const gz = new Gazetteer(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
+  gz.setUsStates(usStates(JSON.parse(readFileSync(new URL('../src/data/us-states.json', import.meta.url), 'utf8'))));
+  sim.setGazetteer(gz);
 }
 
 const grid = new Grid(CONFIG.regionSizeDeg);

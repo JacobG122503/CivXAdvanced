@@ -114,7 +114,7 @@ view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly 
   ends a life on the spot. The
   dead keep a full panel too. ★ marks people you spawned. **Find** flies to them wherever they are and
   follows them (their town loads if it isn't loaded); **Follow** locks the camera on them. A region's
-  panel shows its country, population, capacity, births and deaths, in/out migration, its biggest
+  panel shows its state and country, population, capacity, births and deaths, in/out migration, its biggest
   families, an age pyramid and growth; **Town details** opens the whole town. A building's panel lists
   its residents and workers.
 - **Family tree** (from a person's panel): everyone they descend from, as far back as the world goes,
@@ -233,9 +233,23 @@ view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly 
   - **Health**: illness and accidents (more with age, hunger, the street, recklessness) put people in
     hospital; some leave a long-term condition or a disability (no more work, a benefit instead).
     Without public health care the bill is theirs. The rich live about ten years longer than the poor.
-  - **Crime and prison**: the out-of-work, the homeless, the hungry, the young and the reckless are
-    likelier to steal, rob or deal; the victims are real people in town. The police catch some; a
-    conviction means a fine or prison, a record makes work harder to find, and a partner may not wait.
+  - **Crime and prison**: every offence the police record, at its real rate per head: 32 of them,
+    from murder (about 6 a year per 100,000 people in the US) and manslaughter, sexual assault,
+    robbery, assault, domestic violence, kidnapping, human trafficking and stalking, through burglary, theft, shoplifting, car theft, arson
+    and vandalism, fraud, identity theft, forgery, embezzlement, tax evasion and bribery, to drug
+    possession and dealing, weapons, drunk driving, prostitution, gambling, trespassing, disorderly
+    conduct and public drunkenness (US rates from the FBI's UCR/NIBRS). Who offends follows the
+    age-crime curve and the share of men for each offence, calibrated against the world's own
+    people so the totals come out at the real rates; being out of work, homeless or hungry, a
+    previous conviction, a reckless streak (or a kind one) and the town's police budget move it up or
+    down from there, so a struggling town has more crime than a thriving one. Other countries scale
+    by their homicide rate (UNODC): violent crime most, property crime a little. Victims are real
+    people in town (in domestic cases, family): they lose money, may spend days in hospital, and,
+    rarely, are killed ("Killed by" in their story). The police clear each offence at its real rate
+    (about half of murders, one burglary in eight); a conviction brings a fine, jail or prison on
+    the usual sentences (life for some murders), a record makes work harder to find and reoffending
+    likelier, and a partner may not wait. In a US town that comes to about 4 offences per 100 people
+    a year and about 1 in 170 people in prison, as in the real US.
   - **Inheritance**: savings, shares, rental homes and the business pass to the heirs, less estate
     tax; big estates sometimes end in a family feud.
 - **Charts and records.** The world's **Economy** tab shows the cycle, inflation, prices, the stock
@@ -324,7 +338,8 @@ person's story and family tree, and the world's records.
 | Street graph (CSR typed arrays, one-way aware, per-mode costs, largest component), stitched across regions by OSM way/node id | `src/world/roadGraph.ts` |
 | Coarse inter-city graph (motorway/trunk/primary, compressed to junctions) | `src/world/interCity.ts` |
 | Regions (UNLOADED / AGGREGATE / ACTIVE), promotion/demotion, place-based and city-based capacity estimates, migration candidates, tile frontier | `src/world/region.ts`, `src/world/regionManager.ts` |
-| The world's cities (GeoNames, 1,000+ people), packed by `scripts/build-cities.mjs`: town and country names, worldwide destinations | `src/world/gazetteer.ts`, `src/data/cities.bin` |
+| The world's cities (GeoNames, 1,000+ people, with their state or province from `scripts/admin1.tsv`), packed by `scripts/build-cities.mjs`: town, state and country names, worldwide destinations | `src/world/gazetteer.ts`, `src/data/cities.bin` |
+| US state lines (us-atlas, from the Census Bureau), so towns on a border river are in the right state | `src/world/usStates.ts`, `src/data/us-states.json` |
 | Everyone who ever lived: typed columns (names, birth, death, parents, partner, birthplace, generation, descendants, life events) | `src/sim/registry.ts` |
 | A\* (admissible heuristic), route queue with a per-tick budget, LRU route cache | `src/path/` |
 | Sim worker: fixed 1-minute step, analytic movement along timed polylines, day steps while skipping years | `src/sim/sim.ts`, `src/sim/simWorker.ts` |
@@ -385,5 +400,6 @@ Maps Foundation and its sources (Meta, Microsoft, Google, Esri, TomTom, US DOT N
 Database, OpenAddresses); see
 https://docs.overturemaps.org/attribution/. Imagery © Esri, Maxar, Earthstar Geographics, and the
 GIS User Community. City names, positions and
-populations: GeoNames (geonames.org, CC BY 4.0), via the `all-the-cities` package. Airports:
+populations, and state and province names: GeoNames (geonames.org, CC BY 4.0), via the
+`all-the-cities` package. US state lines: us-atlas (ISC), from the US Census Bureau. Airports:
 OurAirports (ourairports.com, public domain).

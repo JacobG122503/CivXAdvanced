@@ -29,6 +29,7 @@ export interface Tally {
   elections: number;
   hospital: number;
   crimes: number;
+  murders: number;
   convictions: number;
   jailed: number;
   homesBuilt: number;
@@ -113,7 +114,7 @@ export function startTally(sim: Sim): Tally {
   return {
     births: 0, deaths: 0, couples: 0, weddings: 0, divorces: 0, breakUps: 0, moved: 0, deathAgeSum: 0, deathAgeN: 0, oldestDeath: null,
     graduates: 0, freshmen: 0, promotions: 0, layoffs: 0, homesBought: 0, evictions: 0,
-    recessions: 0, crashes: 0, founded: 0, bankrupt: 0, elections: 0, hospital: 0, crimes: 0, convictions: 0, jailed: 0,
+    recessions: 0, crashes: 0, founded: 0, bankrupt: 0, elections: 0, hospital: 0, crimes: 0, murders: 0, convictions: 0, jailed: 0,
     homesBuilt: 0, rentalsBought: 0, feuds: 0, refused: 0,
     boys: new Map(), girls: new Map(), flows: new Map(),
     before: snapshot(sim),
@@ -233,7 +234,7 @@ export function summarize(sim: Sim, t: Tally): SkipSummaryMsg {
     },
     society: {
       recessions: t.recessions, crashes: t.crashes, founded: t.founded, bankrupt: t.bankrupt, elections: t.elections,
-      hospital: t.hospital, crimes: t.crimes, convictions: t.convictions, jailed: t.jailed, homesBuilt: t.homesBuilt,
+      hospital: t.hospital, crimes: t.crimes, murders: t.murders, convictions: t.convictions, jailed: t.jailed, homesBuilt: t.homesBuilt,
       rentalsBought: t.rentalsBought, feuds: t.feuds, refused: t.refused, inflation: sim.market.cpi / t.cpi0,
       stocks: sim.market.stock / t.stock0, reforms: sim.market.reforms - t.reforms0,
     },
