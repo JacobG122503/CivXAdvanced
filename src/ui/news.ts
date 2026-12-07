@@ -50,6 +50,7 @@ export function initNews(a: NewsActions) {
     panel.classList.toggle('hidden', !v);
     btn.classList.toggle('on', v);
     document.body.classList.toggle('newsing', v);
+    requestAnimationFrame(place);
     localStorage.setItem(KEY, v ? '1' : '0');
     clearInterval(poll);
     if (v) {
@@ -58,6 +59,22 @@ export function initNews(a: NewsActions) {
       poll = window.setInterval(ask, 1000);
     }
   }
+
+  // Sit just below the inspector when it's open (below its handle when tucked away, so that stays
+  // reachable); the news takes whatever height is left.
+  const insp = document.getElementById('inspector')!;
+  const inspBody = document.getElementById('inspector-body')!;
+  const handle = insp.querySelector('.handle') as HTMLElement;
+  const place = () => {
+    const top = insp.classList.contains('hidden')
+      ? 64
+      : Math.round((insp.classList.contains('collapsed') ? handle : inspBody).getBoundingClientRect().bottom) + 8;
+    document.body.style.setProperty('--news-top', `${top}px`);
+  };
+  new ResizeObserver(place).observe(inspBody);
+  new MutationObserver(place).observe(insp, { attributes: true, attributeFilter: ['class'] });
+  window.addEventListener('resize', place);
+  place();
 
   btn.onclick = () => set(!open);
   document.getElementById('news-close')!.onclick = () => set(false);

@@ -462,8 +462,8 @@ button.primary { background: rgba(80, 225, 255, 0.16); border-color: rgba(80, 22
 .btns button.dbg { flex: 0 0 auto; color: #ffc43d; border-color: rgba(255, 196, 61, 0.35); }
 .btns button.dbg:hover { background: rgba(255, 196, 61, 0.16); }
 
-/* The news panel, on the right edge; the other right-hand panels move over for it. */
-#news { position: absolute; top: 64px; right: 10px; bottom: 10px; width: 330px; z-index: 6; display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+/* The news panel, on the right edge under the inspector (news.ts keeps it just below it). */
+#news { position: absolute; top: var(--news-top, 64px); right: 10px; bottom: 10px; width: 340px; box-sizing: border-box; z-index: 6; display: flex; flex-direction: column; gap: 8px; padding: 12px; }
 #news.hidden { display: none; }
 .news-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .news-head h2 { margin: 0; font-size: 16px; }
@@ -472,10 +472,8 @@ button.primary { background: rgba(80, 225, 255, 0.16); border-color: rgba(80, 22
 .news-item { padding: 6px 2px 7px; border-bottom: 1px solid var(--line); line-height: 1.35; }
 .news-date { font-size: 11px; color: var(--dim); margin-bottom: 1px; }
 .news-date b { color: #c4d2e6; font-weight: 600; }
-body.newsing #inspector { right: 350px; }
+body.newsing #inspector { bottom: 300px; }
 body.newsing #hud { right: 394px; }
-body.newsing #debug { right: 700px; }
-body.newsing #treeview { right: 350px; }
-body.newsing:has(#inspector:not(.hidden):not(.collapsed)) #treeview { right: 702px; }
-body.newsing .maplibregl-ctrl-bottom-right { right: 340px; }
+body.newsing #treeview { right: 362px; }
+body.newsing .maplibregl-ctrl-bottom-right { right: 350px; }
 body.picking #news { display: none; }
