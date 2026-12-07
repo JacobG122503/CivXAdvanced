@@ -131,6 +131,8 @@ export function initControls(a: TimeActions) {
       skipping = !!c.skip;
       skipBox.classList.toggle('running', skipping);
       skipScreen.classList.toggle('hidden', !skipping);
+      // Panels stop asking for updates while the skip screen covers them.
+      document.body.classList.toggle('skipping', skipping);
       if (c.skip) {
         const pct = Math.floor(c.skip.done * 100);
         skipBar.style.width = `${(c.skip.done * 100).toFixed(1)}%`;

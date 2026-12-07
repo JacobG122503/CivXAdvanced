@@ -89,7 +89,7 @@ export function initPeoplePanel(a: PeopleActions) {
       const r = btn.getBoundingClientRect();
       panel.style.left = `${Math.max(10, Math.min(window.innerWidth - panel.offsetWidth - 10, r.left + r.width / 2 - panel.offsetWidth / 2))}px`;
       a.refresh();
-      poll = window.setInterval(a.refresh, 1000);
+      poll = window.setInterval(() => document.body.classList.contains('skipping') || a.refresh(), 1000);
       setTimeout(() => q.focus(), 30);
     }
   }

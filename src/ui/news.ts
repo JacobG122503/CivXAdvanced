@@ -56,7 +56,7 @@ export function initNews(a: NewsActions) {
     if (v) {
       reset(a.following());
       ask();
-      poll = window.setInterval(ask, 1000);
+      poll = window.setInterval(() => document.body.classList.contains('skipping') || ask(), 1000);
     }
   }
 

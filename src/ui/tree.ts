@@ -801,7 +801,7 @@ export function initTree(a: TreeActions) {
       }
       clearInterval(refresh);
       // Big trees take a moment to rebuild: refresh them less often.
-      refresh = window.setInterval(() => open && a.request(root), list.length > 3000 ? 30000 : 8000);
+      refresh = window.setInterval(() => open && !document.body.classList.contains('skipping') && a.request(root), list.length > 3000 ? 30000 : 8000);
     },
     /** The inspector's person, outlined in the tree. */
     setSelected(id: number | null) {

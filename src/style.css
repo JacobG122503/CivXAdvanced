@@ -474,6 +474,9 @@ button.primary { background: rgba(80, 225, 255, 0.16); border-color: rgba(80, 22
 .news-date b { color: #c4d2e6; font-weight: 600; }
 body.newsing #inspector { bottom: 300px; }
 body.newsing #hud { right: 394px; }
+/* Tucked away beside the news: only its handle shows, at the news column's edge. */
+body.newsing #hud.collapsed { transform: translateX(calc(100% + 34px)); }
+body.newsing #hud.collapsed .dock-body { visibility: hidden; }
 body.newsing #treeview { right: 362px; }
 body.newsing .maplibregl-ctrl-bottom-right { right: 350px; }
 body.picking #news { display: none; }

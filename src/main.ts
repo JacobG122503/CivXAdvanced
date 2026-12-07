@@ -704,9 +704,10 @@ map.on('click', (e) => {
   }
 });
 
-// Keep the inspector live.
+// Keep the inspector live (not while skipping years: the skip screen covers it).
+const skipping = () => document.body.classList.contains('skipping');
 setInterval(() => {
-  if (!selection) return;
+  if (!selection || skipping()) return;
   if (selection.kind === 'person') send({ type: 'inspectPerson', id: selection.id });
   else if (selection.kind === 'region') send({ type: 'inspectRegion', id: selection.id });
   else send({ type: 'inspectBuilding', id: selection.id });
@@ -717,9 +718,8 @@ setInterval(() => {
 // while skipping years (the skip saves when it ends).
 let lastSaveMs = 0, saveAsked = 0, lastSaveAt = performance.now(), wasSkipping = false;
 setInterval(() => {
-  const skipping = document.getElementById('skipscreen')?.classList.contains('hidden') === false;
   const now = performance.now();
-  if (skipping) {
+  if (skipping()) {
     wasSkipping = true;
     return;
   }

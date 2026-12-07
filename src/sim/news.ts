@@ -33,6 +33,8 @@ export class News {
   constructor(private sim: Sim) {}
 
   add(kind: number, id: number, arg: number, parts: (string | number)[] | null = null) {
+    // Skipping years: nothing is reported as it happens (the skip's summary tells the story).
+    if (this.sim.isFast()) return;
     const i = this.seq % CAP;
     this.t[i] = this.sim.clock.t;
     this.kind[i] = kind;
