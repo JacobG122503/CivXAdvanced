@@ -193,8 +193,8 @@ export function initInspector(a: InspectorActions) {
       l.business ? `<dt>${l.business.owner?.id === p.id ? 'Owns' : 'Works for'}</dt><dd>${bizLine(l.business, l.business.owner?.id === p.id)}</dd>` : l.employer ? `<dt>Employer</dt><dd>${esc(l.employer)}</dd>` : '',
       l.landlord ? `<dt>Landlord</dt><dd>${chip(l.landlord)}</dd>` : '',
       l.homesLet ? `<dt>Lets out</dt><dd>${l.homesLet.n} ${l.homesLet.n === 1 ? 'home' : 'homes'}${l.homesLet.town ? ` in ${esc(l.homesLet.town)}` : ''} <span class="dim">· ${usd(l.homesLet.value)}</span></dd>` : '',
-      grown && l.shares > 0.5 ? `<dt>Shares</dt><dd>${usd(l.shares)}</dd>` : '',
-      grown ? `<dt>Net worth</dt><dd><b class="${l.worth < 0 ? 'warn' : ''}">${usd(l.worth)}</b></dd>` : '',
+      l.shares > 0.5 ? `<dt>Shares</dt><dd>${usd(l.shares)}</dd>` : '',
+      grown || Math.round(l.worth) !== 0 ? `<dt>Net worth</dt><dd><b class="${l.worth < 0 ? 'warn' : ''}">${usd(l.worth)}</b></dd>` : '',
     ].join('');
     return rows ? `<dl class="kv">${rows}</dl>` : '';
   }
@@ -235,7 +235,7 @@ export function initInspector(a: InspectorActions) {
         ${grown && m.income > 0 ? `<dt>Takes home</dt><dd>${usd(m.income)} a month</dd>` : ''}
         ${grown && m.exp >= 1 ? `<dt>Experience</dt><dd>${m.exp} ${m.exp === 1 ? 'year' : 'years'}</dd>` : ''}
         ${p.stage !== 'INFANT' ? `<dt>Aptitude</dt><dd>${esc(m.aptitude)}</dd>` : ''}
-        ${grown ? `<dt>Savings</dt><dd>${m.cash < 0 ? `<span class="warn">${usd(m.cash)}</span>` : usd(m.cash)}</dd>` : ''}
+        ${grown || Math.round(m.cash) !== 0 ? `<dt>Savings</dt><dd>${m.cash < 0 ? `<span class="warn">${usd(m.cash)}</span>` : usd(m.cash)}</dd>` : ''}
         ${m.loan > 0 ? `<dt>Student loan</dt><dd>${usd(m.loan)}</dd>` : ''}
         ${m.hungry ? '<dt>Food</dt><dd><span class="warn">Going hungry</span></dd>' : ''}
       </dl>`;

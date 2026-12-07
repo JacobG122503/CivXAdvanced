@@ -3239,7 +3239,7 @@ export class Sim {
       years: Math.floor((today - since(p)) / YEAR_DAYS),
       job: p.lifeStage === 'ADULT' && p.study ? 'Student' : p.occ >= 0 && working(p) ? JOBS[p.occ][0] : undefined,
       wage: working(p) ? p.wage : undefined,
-      worth: p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED' ? Math.round(p.cash - p.loan) : undefined,
+      worth: p.lifeStage === 'ADULT' || p.lifeStage === 'RETIRED' || Math.round(p.cash) !== 0 ? Math.round(p.cash - p.loan) : undefined,
     }));
     // Families: households, biggest first.
     const fams = [...hhs.values()].sort((a, b) => b.length - a.length).slice(0, 200).map((ms) => {
