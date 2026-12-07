@@ -142,6 +142,15 @@ view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly 
   colour = sex, faded = died. Drag to pan, scroll to zoom (far out, spawned people
   show as gold blocks). Click anyone to see their full panel; double-click to put them at the centre
   of the tree (**Back** returns).
+- **News** (top bar or `N`; stays open across launches if you leave it open): everything happening
+  in the world as it happens, newest on top, with clickable names: births and deaths, moves (and
+  why), couples, weddings, divorces and break-ups, name changes, school, degrees, jobs, promotions,
+  lost jobs, homes bought, mortgages paid off, evictions, inheritances, businesses opened, taken over
+  or gone bust, elections, illness, crimes, convictions, prison, and the big headlines (records,
+  firsts, booms, recessions, crashes). Following someone, it's their whole life and that of the people
+  around them instead: partner and exes, parents, grandparents, siblings, children, grandchildren,
+  household and friends, each marked with how they're related. The other right-hand panels move
+  over to make room.
 - **Favourites** (♡ in a person's panel; ♥ in the top bar or `F` opens the list; a click anywhere else closes it): each favourite
   shows what they're doing and where; click to fly to them and follow. Their news (babies,
   grandchildren, partners, moves, deaths, 100th birthdays) pops up as it happens, with clickable names.

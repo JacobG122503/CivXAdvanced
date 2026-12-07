@@ -17,6 +17,7 @@ import { initHud } from './ui/hud';
 import { initSummary } from './ui/summary';
 import { initInspector, type Selection } from './ui/inspector';
 import { initDebug } from './ui/debug';
+import { initNews } from './ui/news';
 import { initDocks, initSpawn } from './ui/spawn';
 import { worldOverview } from './ui/worldview';
 import { initTree } from './ui/tree';
@@ -176,6 +177,12 @@ const world = initWorld({
   selectBuilding: (id) => select({ kind: 'building', id }),
   flyTo: (pos) => jump({ center: pos, zoom: Math.max(12, map.getZoom()), duration: 1600 }),
   searchPeople: (q) => people.search(q),
+});
+
+const news = initNews({
+  request: (after, follow) => send({ type: 'news', after, follow, limit: 300 }),
+  selectPerson: (id) => select({ kind: 'person', id }),
+  following: () => followId,
 });
 
 /** A favourite's news, as it happens: names are clickable. */
@@ -510,6 +517,9 @@ sim.onmessage = (e: MessageEvent<AnyMsg>) => {
     case 'people':
       if (m.seq < 0) debugPanel.people(m as PeopleMsg);
       else people.results(m as PeopleMsg);
+      break;
+    case 'news':
+      news.show(m as never);
       break;
     case 'debugMenu':
       debugPanel.show(m as DebugMenuMsg);

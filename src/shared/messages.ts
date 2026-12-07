@@ -673,4 +673,13 @@ export interface DebugMenuMsg {
   groups: { name: string; actions: DebugAction[] }[];
 }
 
+/** A line of news: when, and what (names are people). */
+export interface NewsItem {
+  seq: number;
+  date: string;
+  parts: (string | PersonRef)[];
+  /** How the person is related to the one followed. */
+  rel?: string;
+}
+
 export type AnyMsg = { type: string; [k: string]: any };

@@ -26,6 +26,7 @@ import { BINS, familiesFromCohort, placeFamilies } from './families';
 import { Household } from './household';
 import { ensureAssignments, lifeCheck, movingUnit } from './lifecycle';
 import { debugMenu, debugRun } from './debug';
+import { News, NEWS } from './news';
 import { arriveHousehold, beginMigration, checkTransit, relocate, transitPos, whyText, WHY } from './migration';
 import { familyName, firstName, namesAt, pickPool, surnameFor, type NameMix } from './names';
 import { Person, stageFor } from './person';
@@ -163,6 +164,7 @@ export class Sim {
   clock = new Clock(CONFIG.startYear);
   /** Everyone who ever lived. */
   reg = new Registry();
+  news = new News(this);
   /** The world's cities (loaded by the worker shortly after start). */
   gaz: Gazetteer | null = null;
   persons = new Map<number, Person>();
@@ -257,6 +259,7 @@ export class Sim {
     this.rng = new Rng(seed);
     this.regions = new RegionManager(this);
     this.router.majorRoads = () => this.interCity;
+    this.hookNews();
     this.clock.speed = CONFIG.speed.default;
     this.lastDay = this.clock.day;
   }
@@ -1596,8 +1599,15 @@ export class Sim {
     return this.favs.has(id);
   }
 
+  /** Every registry event goes to the news. */
+  private hookNews() {
+    this.reg.onEvent = (id, day, kind, arg) => this.news.event(id, day, kind, arg);
+  }
+
   /** Add to the chronicle; favourites' news is also shown as it happens. */
   chron(parts: (string | number)[], fav = false, big = false) {
+    // Headlines (records, firsts, the economy, mayors) are news too; favourites' lines repeat their events.
+    if (!fav) this.news.add(NEWS.HEADLINE, 0, 0, parts);
     this.chronicle.push(big ? { day: this.clock.day, parts, fav, big } : { day: this.clock.day, parts, fav });
     // Everyday news fades; milestones and favourites' lives stay.
     if (this.chronicle.length > 6000) {
@@ -1624,6 +1634,7 @@ export class Sim {
   }
 
   onBirth(baby: Person, mother: Person, father: Person) {
+    this.news.add(NEWS.BIRTH, baby.id, mother.id);
     const g = this.reg.gen[baby.id];
     this.settled(this.regions.get(baby.regionId));
     if (this.first('birth')) this.chron([baby.id, ' is born: the first baby of this world'], false, true);
@@ -1645,6 +1656,7 @@ export class Sim {
   }
 
   onDeath(p: Person, age: number) {
+    this.news.add(NEWS.DEATH, p.id, age);
     this.noteDeathAge(age);
     this.centTold.delete(p.id);
     if (this.first('death')) this.chron([p.id, ` dies aged ${age}: the first death of this world`], false, true);
@@ -4022,6 +4034,7 @@ export class Sim {
 
   private loadPeople(s: Record<string, any>) {
     this.reg = Registry.load(s.reg);
+    this.hookNews();
     const reg = this.reg;
     for (const g of s.ghosts ?? []) this.ghosts.set(g.id, { x: g.x, y: g.y, r: g.r, label: g.label });
     const H = s.households;
@@ -4269,6 +4282,8 @@ export class Sim {
     this.startDay = this.clock.day;
     this.skipLeft = this.skipTotal = 0;
     this.reg = new Registry();
+    this.hookNews();
+    this.news.clear();
     this.persons.clear();
     this.alive = [];
     this.awake = [];
@@ -4434,6 +4449,18 @@ export class Sim {
       case 'favorites':
         this.postFavorites();
         break;
+      case 'news': {
+        const limit = Math.max(1, Math.min(1000, +m.limit || 300));
+        const follow = m.follow != null && this.reg.known(+m.follow) ? +m.follow : null;
+        if (follow != null) this.post({ type: 'news', follow, name: this.reg.name(follow), items: this.news.about(follow, limit), last: 0 });
+        else {
+          const after = +m.after || 0;
+          // A cursor past the end: the world was cleared or loaded since; start over.
+          const from = after > this.news.seq ? 0 : after;
+          this.post({ type: 'news', follow: null, items: this.news.since(from, limit), last: this.news.seq, restart: from !== after });
+        }
+        break;
+      }
       case 'searchPeople':
         this.post({ type: 'people', seq: m.seq, q: m.q, ...this.searchPeople(String(m.q ?? '')) });
         break;

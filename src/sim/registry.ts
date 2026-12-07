@@ -351,7 +351,11 @@ export class Registry {
     this.ev[o + 3] = this.evHead[id];
     this.evHead[id] = i;
     if (kind === EV.MOVED) this.moves[id]++;
+    this.onEvent?.(id, day, kind, arg);
   }
+
+  /** Told of every event as it's recorded (the news). */
+  onEvent: ((id: number, day: number, kind: number, arg: number) => void) | null = null;
 
   /** Day of a person's latest event of a kind, or NaN. */
   lastEvent(id: number, kind: number): number {
