@@ -37,7 +37,8 @@ view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly 
 
 ## Using it
 
-- **Time**: a new world starts at the real local date and time (shown in 12-hour time), and the clock
+- **Time**: life events (births, deaths, jobs, couples, moves...) happen through the waking day,
+  7 AM to 10 PM, not all at once. A new world starts at the real local date and time (shown in 12-hour time), and the clock
   runs at once while the map fills in. The speed field takes any multiplier (1 = real time):
   click it, type, Enter (a saved world always opens at 1×). `↑`/`↓` in the field, or `+`/`-` on the map, double or halve it; space pauses.
   **Skip** opens a box for how far to jump (any mix of years, months, weeks, days and hours; a
@@ -85,7 +86,9 @@ view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly 
 - **Couples** get together, move in, and many marry within a few years; some split up (about a third
   of marriages end in divorce, unmarried couples part more often), and older couples rarely do. After
   a split one of them moves out (with children at home, usually him), and a partner living elsewhere
-  doesn't stay a partner when the other moves away. Whether a wife takes her husband's family name
+  doesn't stay a partner when the other moves away. Most people take months before someone new, and
+  few couples ever get back together (about one break-up in thirty, far fewer divorces; never after
+  a second split). Whether a wife takes her husband's family name
   follows the custom where they live (most do in the US, UK or Japan; almost none in Spain, Latin
   America, China, Korea, the Arab world or Quebec); some go back to their own name after a divorce.
 - **Names** are local: each person's names come from the country they appear in (from bundled Natural

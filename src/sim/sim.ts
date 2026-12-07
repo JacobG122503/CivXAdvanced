@@ -1138,6 +1138,9 @@ export class Sim {
   beginSkip(simSeconds: number) {
     if (!(simSeconds > 0)) return;
     if (!this.isFast()) {
+      // Today's life checks not yet run happen now, before the skip takes over.
+      this.lifeTick(1);
+      this.lifeDay = -1;
       this.tally = startTally(this);
       // Everyone in transit gets where they were going; migrations complete.
       this.skipLeft = simSeconds;
@@ -1182,6 +1185,38 @@ export class Sim {
     }
   }
 
+  /** The day whose life checks are under way (-1: none), and how far through them it is. */
+  private lifeDay = -1;
+  private lifeA = 0;
+  private lifeD = 0;
+
+  /**
+   * The day's life checks, spread over waking hours (7 AM to 10 PM): `frac` of them done by now.
+   * On the map, everyone once a month (a thirtieth each day); off it, every three months.
+   */
+  private lifeTick(frac: number) {
+    const day = this.lifeDay;
+    if (day < 0) return;
+    const A = this.awake;
+    const start = day % 30;
+    const totalA = A.length > start ? Math.ceil((A.length - start) / 30) : 0;
+    const tA = frac >= 1 ? totalA : Math.floor(frac * totalA);
+    while (this.lifeA < tA) {
+      const i = start + this.lifeA++ * 30;
+      if (i < A.length) lifeCheck(this, A[i], 1);
+    }
+    const P = this.alive;
+    const chunk = Math.ceil(P.length / 91);
+    const s = (day % 91) * chunk;
+    const n = Math.max(0, Math.min(P.length, s + chunk) - s);
+    const tD = frac >= 1 ? n : Math.floor(frac * n);
+    while (this.lifeD < tD) {
+      const i = s + this.lifeD++;
+      const p = P[i];
+      if (p && p.aslot < 0) lifeCheck(this, p, 3);
+    }
+  }
+
   /** Advance the sim by `simSeconds`, spending at most `budgetMs` of CPU. */
   advance(simSeconds: number, budgetMs = Infinity) {
     const t0 = performance.now();
@@ -1195,6 +1230,8 @@ export class Sim {
         c.acc -= step;
         this.checkDay();
         this.minuteStep();
+        const tod = (c.t % DAY) / DAY;
+        this.lifeTick(Math.max(0, Math.min(1, (tod - 7 / 24) / (15 / 24))));
         if (performance.now() - t0 > budgetMs) {
           // Can't keep up: drop the backlog rather than spiral.
           c.acc = Math.min(c.acc, step);
@@ -1444,6 +1481,16 @@ export class Sim {
     if ((this.singlesStale && (!fast || !this.singles.size)) || day % (fast ? 365 : 90) === 0) this.census(true);
     // Towns' food, health care and jobs: monthly (yearly while skipping years).
     if (day % (fast ? 365 : 30) === 0) townEconomy(this);
+    // Life checks: at normal speeds spread through the waking day (see lifeTick), so things happen
+    // at real times; skipping years, all at once.
+    if (!fast) {
+      this.lifeTick(1);
+      this.lifeDay = day;
+      this.lifeA = this.lifeD = 0;
+      if (day % YEAR_DAYS === 0) this.rollYear();
+      return;
+    }
+    this.lifeDay = -1;
     // On the map: a life-cycle check each month. Dormant: every three months. Skipping years, every
     // six months on the map and yearly off it (each check covers its whole period, so the odds are
     // the same).
@@ -4273,6 +4320,7 @@ export class Sim {
 
   /** Empty world. */
   reset(seed = CONFIG.seed) {
+    this.lifeDay = -1;
     for (const r of this.regions.active()) this.post({ type: 'regionDeactivated', id: r.id });
     this.seed = seed;
     this.rng = new Rng(seed);

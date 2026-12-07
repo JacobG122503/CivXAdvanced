@@ -228,8 +228,8 @@ export function lifeCheck(sim: Sim, p: Person, months: number) {
     // Leave the parental home.
     if (withParents && rng.chance(per(monthlyToYearly(L.leaveHomeMonthly * (age >= 21 ? 1.5 : 0.5)), months))) leaveHome(sim, p);
 
-    // Pairing.
-    if (p.partnerId == null && age <= 55 && rng.chance(per(monthlyToYearly(L.pairChanceMonthly), months))) tryPair(sim, p, age);
+    // Pairing (not straight after a break-up: most people take months before someone new).
+    if (p.partnerId == null && age <= 55 && rng.chance(per(monthlyToYearly(L.pairChanceMonthly), months)) && !(today - lastSplit(sim, p.id) < 180)) tryPair(sim, p, age);
 
     // Children.
     if (p.sex === 'F' && p.partnerId != null && age >= 18 && age <= 44 && p.housed) {
@@ -298,16 +298,54 @@ export function movingUnit(sim: Sim, p: Person): Person[] {
   return unit;
 }
 
+/** Day of someone's latest break-up or divorce (NaN if none). */
+function lastSplit(sim: Sim, id: number) {
+  const a = sim.reg.lastEvent(id, EV.BROKE_UP), b = sim.reg.lastEvent(id, EV.DIVORCED);
+  return Number.isNaN(a) ? b : Number.isNaN(b) ? a : Math.max(a, b);
+}
+
+/**
+ * Exes: getting back together happens, but rarely: about one break-up in ten (three divorces in a
+ * hundred) is ever followed by a try again, decided once for each couple, and never after a second
+ * split. Returns whether each ex could be a partner again.
+ */
+function exesOf(sim: Sim, p: Person): Map<number, boolean> {
+  const n = new Map<number, number>(), divorced = new Set<number>();
+  for (const e of sim.reg.events(p.id))
+    if (e.kind === EV.BROKE_UP || e.kind === EV.DIVORCED) {
+      n.set(e.arg, (n.get(e.arg) ?? 0) + 1);
+      if (e.kind === EV.DIVORCED) divorced.add(e.arg);
+    }
+  const out = new Map<number, boolean>();
+  for (const [id, k] of n) {
+    const a = Math.min(id, p.id), b = Math.max(id, p.id);
+    const h = (Math.imul(a, 2654435761) ^ Math.imul(b, 40503)) >>> 0;
+    out.set(id, k < 2 && h % 100 < (divorced.has(id) ? 3 : 10));
+  }
+  return out;
+}
+
 function tryPair(sim: Sim, p: Person, age: number) {
   const today = sim.clock.day;
   let best: Person | null = null, bestScore = Infinity, how: number = MET.TOWN;
   const ph = sim.homePos(p);
+  const exes = exesOf(sim, p);
+  // One of the few exes they could try again with, single and near: often, they do.
+  for (const [id, ok] of exes) {
+    const q = ok ? sim.persons.get(id) : undefined;
+    if (!q || q.slot < 0 || q.partnerId != null || q.lifeStage !== 'ADULT' || q.state === 'MIGRATING' || q.prisonUntil > today) continue;
+    if (today - lastSplit(sim, q.id) < 180 || !sim.rng.chance(0.5)) continue;
+    const qh = sim.homePos(q);
+    if (fastDist(ph[0], ph[1], qh[0], qh[1]) > 60000) continue;
+    pair(sim, p, q);
+    return;
+  }
   // Most couples meet through people they know: friends, friends of friends, work, school.
   for (const c of circle(sim, p)) {
     const q = c.q;
     if (q === p || q.slot < 0 || q.sex === p.sex || q.partnerId != null || q.lifeStage !== 'ADULT' || q.state === 'MIGRATING' || q.prisonUntil > today) continue;
     const gap = Math.abs(q.ageYears(today) - age);
-    if (gap > 10 || sim.reg.related(p.id, q.id)) continue;
+    if (gap > 10 || sim.reg.related(p.id, q.id) || exes.get(q.id) === false) continue;
     const qh = sim.homePos(q);
     const km = fastDist(ph[0], ph[1], qh[0], qh[1]) / 1000;
     if (km > 60) continue;
@@ -335,7 +373,7 @@ function tryPair(sim: Sim, p: Person, age: number) {
     if (!q || q === p || q.slot < 0 || q.sex === p.sex || q.partnerId != null || q.lifeStage !== 'ADULT' || q.state === 'MIGRATING' || q.prisonUntil > today) continue;
     const qa = q.ageYears(today);
     const gap = Math.abs(qa - age);
-    if (gap > 8 || qa > 55 || sim.reg.related(p.id, q.id)) continue;
+    if (gap > 8 || qa > 55 || sim.reg.related(p.id, q.id) || exes.get(q.id) === false) continue;
     const qh = sim.homePos(q);
     const km = fastDist(ph[0], ph[1], qh[0], qh[1]) / 1000;
     if (km > 25) continue;
