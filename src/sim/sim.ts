@@ -1209,6 +1209,8 @@ export class Sim {
     if (!(this.skipTotal > 0)) return;
     this.skipLeft = 0;
     this.skipTotal = 0;
+    // Back to normal speed afterwards, whatever it was before.
+    this.setSpeed(CONFIG.speed.default);
     if (this.tally) {
       this.post({ ...summarize(this, this.tally), label: this.skipLabel });
       this.tally = null;
