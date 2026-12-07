@@ -133,7 +133,10 @@ view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly 
   in it, move someone in, hire someone, evict everyone, fire everyone, send pupils away, open or
   close a business there, set its money. *Town*: move in families, spawn people, build homes, a crime
   wave, an outbreak of an illness, hold an election, set the mayor, local tax, budget and treasury;
-  and the world economy: boom, steady or recession, a stock market crash, inflation.
+  a world limit: keep everyone living in the town, its state or its country there for good (they
+  still move, marry, study and find homes inside it, and people from outside can move in; only a
+  move made from the debug panel crosses it; kept in the save); and the world economy: boom, steady
+  or recession, a stock market crash, inflation.
 - **Family tree** (from a person's panel): everyone they descend from, as far back as the world goes,
   above them (each person's parents right above them, however many ancestors there are); everyone
   descended from them below, branches packed as tightly as they fit; siblings and partners beside.

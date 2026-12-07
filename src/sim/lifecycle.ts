@@ -261,7 +261,7 @@ function leaveHome(sim: Sim, p: Person) {
   // A place of their own takes money: a deposit and pay that covers the rent.
   if (!canAfford(sim, unit, sim.regions.get(p.regionId))) return;
   if (p.aslot >= 0) {
-    const home = sim.findHome(sim.homePos(p), L.homeRadius);
+    const home = sim.findHome(sim.homePos(p), L.homeRadius, undefined, p.regionId);
     if (!home) return;
     sim.moveUnitToHome(unit, home.id);
   } else {
@@ -407,6 +407,12 @@ export function pair(sim: Sim, a: Person, b: Person) {
 function moveIn(sim: Sim, a: Person, b: Person) {
   const aOwn = a.housed && !livingWithParents(sim, a);
   const bOwn = b.housed && !livingWithParents(sim, b);
+  // With an area limit, someone held in it never moves out to a partner: the partner comes to them.
+  const ok = (from: Person, to: Person) => {
+    const r = sim.regions.get(to.regionId);
+    return !r || sim.moveOk(from.regionId, r);
+  };
+  let at = ok(b, a) ? a : b;
   if (aOwn || bOwn) {
     // Move in with whoever has their own place (the bigger household stays put).
     let host = aOwn ? a : b, guest = aOwn ? b : a;
@@ -414,20 +420,25 @@ function moveIn(sim: Sim, a: Person, b: Person) {
       const ha = sim.households.get(a.householdId!)!, hb = sim.households.get(b.householdId!)!;
       if (hb.members.size > ha.members.size) [host, guest] = [b, a];
     }
-    const hh = sim.households.get(host.householdId!)!;
-    for (const m of movingUnit(sim, guest)) {
-      if (m === host) continue;
-      sim.moveToHousehold(m, hh);
+    if (!ok(guest, host) && (guest === a ? aOwn : bOwn) && ok(host, guest)) [host, guest] = [guest, host];
+    if (ok(guest, host)) {
+      const hh = sim.households.get(host.householdId!)!;
+      for (const m of movingUnit(sim, guest)) {
+        if (m === host) continue;
+        sim.moveToHousehold(m, hh);
+      }
+      return;
     }
-    return;
+    // Held where they are: a new place together there.
+    at = guest;
   }
   // Both live with parents (or are homeless): find a place together, if they can afford one.
-  if (!canAfford(sim, [a, b], sim.regions.get(a.regionId))) return;
-  if (a.aslot >= 0) {
-    const home = sim.findHome(sim.homePos(a), L.homeRadius);
+  if (!canAfford(sim, [a, b], sim.regions.get(at.regionId))) return;
+  if (at.aslot >= 0) {
+    const home = sim.findHome(sim.homePos(at), L.homeRadius, undefined, at.regionId);
     if (home) sim.moveUnitToHome([a, b], home.id);
   } else {
-    const r = sim.regions.get(a.regionId);
+    const r = sim.regions.get(at.regionId);
     if (r && r.vacancy >= 1) sim.moveUnitToRegion([a, b], r.id);
   }
 }
@@ -601,7 +612,7 @@ export function split(sim: Sim, a: Person, b: Person, married: boolean, together
       return;
     }
   } else if (leaver.aslot >= 0) {
-    const home = sim.findHome(sim.homePos(leaver), L.homeRadius);
+    const home = sim.findHome(sim.homePos(leaver), L.homeRadius, undefined, leaver.regionId);
     if (home) {
       sim.moveUnitToHome([leaver], home.id);
       sim.ensureAssignments(leaver);

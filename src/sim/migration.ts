@@ -88,10 +88,11 @@ function nearCities(sim: Sim, from: Region) {
 export function pullWeights(sim: Sim, from: Region, maxKm = Infinity): { r: Region; w: number; km: number }[] {
   const out: { r: Region; w: number; km: number }[] = [];
   const home = sim.countryOf(from);
+  const held = sim.confined(from);
   for (const c of sim.regions.candidatesFor(from)) {
     if (c.km > maxKm) continue;
     const r = sim.regions.get(c.id);
-    if (!r || r === from || r.loading) continue;
+    if (!r || r === from || r.loading || (held && !sim.inLimit(r))) continue;
     const vac = r.vacancy;
     if (vac <= 0) continue;
     const connected = sim.regions.connected(r) ? 1 : M.unconnectedFactor;
@@ -153,8 +154,16 @@ export function chooseDestination(sim: Sim, from: Region, unit: Person[], pressu
   const lng = from.placeLng, lat = from.placeLat;
   // Work and city life draw people to big places; retirement to small ones.
   const sizeExp = why === WHY.WORK ? 1 : why === WHY.CITY ? 1.25 : why === WHY.RETIRE ? 0.45 : 0.85;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // Held in by the limit: a town's own neighbourhoods only, or places in the state or country.
+  const held = sim.confined(from);
+  if (held && (sim.limit!.kind === 'town' || !g)) {
+    const pick = weighted(sim, pullWeights(sim, from));
+    return pick && pick.r.vacancy >= 1 ? pick.r : null;
+  }
+  const ok = (i: number) => !held || sim.cityInLimit(i);
+  for (let attempt = 0; attempt < (held ? 5 : 3); attempt++) {
     let band = attempt === 2 ? 'near' : pickBand(sim, unit, pressured);
+    if (held && band === 'abroad') band = 'country';
     if (why === WHY.HOME && band !== 'near') band = 'regional';
     if (why === WHY.CITY && band === 'near') band = 'regional';
     let dest: Region | null = null;
@@ -172,7 +181,7 @@ export function chooseDestination(sim: Sim, from: Region, unit: Person[], pressu
         for (let k = 0; k < n; k++) {
           const i = near.city[k];
           const border = home >= 0 && g.country[i] !== home ? BORDER : 1;
-          total += w[k] = Math.pow(g.pop[i], sizeExp) * Math.exp(-near.km[k] / M.decayKm) * border;
+          total += w[k] = ok(i) ? Math.pow(g.pop[i], sizeExp) * Math.exp(-near.km[k] / M.decayKm) * border : 0;
         }
         let u = sim.rng.next() * total, k = 0;
         while (k < n - 1 && (u -= w[k]) > 0) k++;
@@ -181,7 +190,11 @@ export function chooseDestination(sim: Sim, from: Region, unit: Person[], pressu
     } else if (band === 'regional') {
       // Mostly within the country: a city across the border is only kept now and then.
       const home = sim.countryOf(from);
-      const i = g.sampleNear(sim.rng, lng, lat, NEAR_KM, REGIONAL_KM, (km) => Math.exp(-km / 110), (c) => (home < 0 || g.country[c] === home || sim.rng.chance(BORDER)) && sizeOk(sim, g.pop[c], sizeExp));
+      const i = g.sampleNear(sim.rng, lng, lat, NEAR_KM, REGIONAL_KM, (km) => Math.exp(-km / 110), (c) => ok(c) && (home < 0 || g.country[c] === home || sim.rng.chance(BORDER)) && sizeOk(sim, g.pop[c], sizeExp));
+      if (i >= 0) dest = sim.cityRegion(i);
+    } else if (held && sim.limit!.kind === 'state') {
+      // Across the state: anywhere in it, the bigger places likelier.
+      const i = g.sampleNear(sim.rng, lng, lat, REGIONAL_KM / 2, 1500, () => 1, (c) => ok(c) && sizeOk(sim, g.pop[c], sizeExp));
       if (i >= 0) dest = sim.cityRegion(i);
     } else {
       const home = sim.countryOf(from);
@@ -196,7 +209,7 @@ export function chooseDestination(sim: Sim, from: Region, unit: Person[], pressu
         dest = sim.cityRegion(i);
       }
     }
-    if (dest && dest !== from && dest.vacancy >= 1 && letIn(sim, from, dest, unit, why)) return dest;
+    if (dest && dest !== from && dest.vacancy >= 1 && (!held || sim.inLimit(dest)) && letIn(sim, from, dest, unit, why)) return dest;
   }
   return null;
 }
@@ -266,7 +279,7 @@ export function tryMigrate(sim: Sim, p: Person, pressured: boolean) {
     else if (q) leftBehind = q;
   }
   const fam = rooted ? null : familyTown(sim, p, age);
-  if (fam && rng.chance(age >= 65 ? 0.65 : kids ? 0.4 : 0.25) && fam.r.vacancy >= 1) {
+  if (fam && rng.chance(age >= 65 ? 0.65 : kids ? 0.4 : 0.25) && fam.r.vacancy >= 1 && sim.moveOk(p.regionId, fam.r)) {
     if (leftBehind) split(sim, p, leftBehind, false, false);
     beginMigration(sim, unit, fam.r, undefined, 0, WHY.FAMILY, fam.rel);
     return;
@@ -328,7 +341,9 @@ export function relocate(sim: Sim, units: Person[][], from: Region, origin: [num
   const g = sim.gaz;
   if (g) {
     const home = sim.countryOf(from);
+    const held = sim.confined(from);
     g.within(from.placeLng, from.placeLat, REGIONAL_KM, (i, km) => {
+      if (held && !sim.cityInLimit(i)) return;
       const r = sim.regions.get(sim.regions.grid.idOf(g.lng[i], g.lat[i]));
       if (r && r.homeCap > 0) return;
       const homes = g.pop[i] / CONFIG.estimate.personsPerHousehold;
@@ -337,6 +352,7 @@ export function relocate(sim: Sim, units: Person[][], from: Region, origin: [num
     });
   }
   const paths = new Map<number, Path | null>();
+  const stuck: Person[][] = [];
   let i = 0;
   for (; i < units.length; i++) {
     let total = 0;
@@ -353,18 +369,23 @@ export function relocate(sim: Sim, units: Person[][], from: Region, origin: [num
       pick.left--;
       target = pick.r ?? sim.cityRegion(pick.city!);
     } else target = chooseDestination(sim, from, units[i], true);
+    if (target && !sim.moveOk(from.id, target)) {
+      stuck.push(units[i]);
+      continue;
+    }
     if (!target) break;
     let path = paths.get(target.id);
     const km = fastDist(origin[0], origin[1], target.placeLng, target.placeLat) / 1000;
     if (path === undefined && !sim.isFast() && km < 250) paths.set(target.id, (path = planTrip(sim, origin, [target.placeLng, target.placeLat], target)));
     beginMigration(sim, units[i], target, path ?? undefined, sim.rng.range(0, 3600));
   }
-  return units.slice(i);
+  return stuck.concat(units.slice(i));
 }
 
 export function beginMigration(sim: Sim, unit: Person[], target: Region, shared?: Path, delay = 0, why: number = WHY.HOME, rel = 0) {
   if (!unit.length) return;
   const lead = unit[0];
+  if (!sim.moveOk(lead.regionId, target)) return;
   const fromRegion = lead.regionId;
   const from = sim.regions.get(fromRegion);
   const today = sim.clock.day;

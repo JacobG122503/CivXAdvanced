@@ -594,6 +594,47 @@ export class Sim {
     return r.admin;
   }
 
+  /**
+   * An area nobody living in it may leave (set from a town's debug menu): a town, a state or a
+   * country. People elsewhere move as usual (and may move in).
+   */
+  limit: { kind: 'town' | 'state' | 'country'; country: number; state: string; town: string; label: string } | null = null;
+  /** A move the player asked for (debug) ignores the limit. */
+  forceMove = false;
+
+  /** Whether a region is inside the limit (everywhere is, with none). */
+  inLimit(r: Region): boolean {
+    const L = this.limit;
+    if (!L) return true;
+    if (this.countryOf(r) !== L.country) return false;
+    if (L.kind === 'country') return true;
+    if (this.stateName(r) !== L.state) return false;
+    return L.kind === 'state' || this.townKey(r) === L.town;
+  }
+
+  /** Whether someone living in `fromId` may move to `to`. */
+  moveOk(fromId: number, to: Region): boolean {
+    if (!this.limit || this.forceMove) return true;
+    const f = this.regions.get(fromId);
+    return !f || !this.inLimit(f) || this.inLimit(to);
+  }
+
+  /** Whether someone in `from` is held by the limit. */
+  confined(from: Region): boolean {
+    return !!this.limit && !this.forceMove && this.inLimit(from);
+  }
+
+  /** A quick test of a gazetteer city against the limit, before making its region. */
+  cityInLimit(i: number): boolean {
+    const L = this.limit, g = this.gaz;
+    if (!L || !g) return true;
+    if (g.country[i] !== L.country) return false;
+    if (L.kind === 'country') return true;
+    const st = g.state[i] === 0xffff ? '' : g.stateNames[g.state[i]] ?? '';
+    if (st && st !== L.state) return false;
+    return L.kind === 'state' || foldName(g.names[i]) === foldName(L.label);
+  }
+
   /** "Iowa, United States". */
   area(r: Region): string {
     const s = this.stateName(r), c = this.countryName(r);
@@ -627,14 +668,19 @@ export class Sim {
     return (r.names ??= namesAt(...r.center));
   }
 
-  findHome(pos: [number, number], radius: number, regionId?: number): Building | null {
+  /** A free home near pos (in regionId, if given; one someone living in `from` may move to). */
+  findHome(pos: [number, number], radius: number, regionId?: number, from?: number): Building | null {
     if (!this.roleIdx) return null;
     let room = false;
     for (const r of this.regions.active()) if (r.detail && r.homeCap - r.occHomes > 0 && (regionId == null || r.id === regionId)) room = true;
     if (!room) return null;
+    const fr = from != null ? this.regions.get(from) : undefined;
+    const held = !!fr && this.confined(fr);
     const ids = this.roleIdx.home.kNearest(pos[0], pos[1], radius, 6, (id) => {
       const b = this.buildings.get(id);
-      return !!b && b.homesFree > 0 && (regionId == null || b.regionId === regionId);
+      if (!b || b.homesFree <= 0 || (regionId != null && b.regionId !== regionId)) return false;
+      const r = held ? this.regions.get(b.regionId) : undefined;
+      return !held || !r || this.inLimit(r);
     });
     return ids.length ? this.buildings.get(ids[this.rng.int(ids.length)])! : null;
   }
@@ -730,7 +776,11 @@ export class Sim {
         });
         this.collegeFar.set(key, best);
       }
-      if (best >= 0) return { label: `University of ${g.names[best]}`, moveTo: this.cityRegion(best) };
+      if (best >= 0) {
+        const to = this.cityRegion(best);
+        // Held in by the limit: they study from home.
+        if (this.moveOk(p.regionId, to)) return { label: `University of ${g.names[best]}`, moveTo: to };
+      }
     }
     return { label: r ? `College in ${this.label(r)}` : 'College' };
   }
@@ -1454,7 +1504,7 @@ export class Sim {
       // No money for a home: they stay on the street until they have some.
       if (!canAfford(this, unit, this.regions.get(p.regionId))) continue;
       if (!full.has(p.regionId)) {
-        const home = this.findHome([p.x, p.y], CONFIG.life.homeRadius);
+        const home = this.findHome([p.x, p.y], CONFIG.life.homeRadius, undefined, p.regionId);
         if (home) {
           this.moveUnitToHome(unit, home.id);
           for (const m of unit) this.ensureAssignments(m);
@@ -3721,7 +3771,7 @@ export class Sim {
       const hh = this.households.get(hid);
       if (!hh) continue;
       this.setHome(hh, null);
-      const home = this.findHome(b.pos, 5000);
+      const home = this.findHome(b.pos, 5000, undefined, b.regionId);
       if (home) this.setHome(hh, home.id);
     }
     for (const pid of [...b.workers].slice(0, over(b.workers.size, b.jobCap))) {
@@ -3925,6 +3975,7 @@ export class Sim {
       rng: this.rng.state(),
       clock: { t: this.clock.t, acc: this.clock.acc, startYear: this.clock.startYear },
       startDay: this.startDay,
+      limit: this.limit,
       speed: this.clock.speed,
       nextHouseholdId: this.nextHouseholdId,
       yearBirths: this.yearBirths,
@@ -3977,6 +4028,7 @@ export class Sim {
     this.clock.acc = s.clock.acc ?? 0;
     this.lastDay = this.clock.day;
     this.startDay = s.startDay ?? 0;
+    this.limit = s.limit ?? null;
     this.nextHouseholdId = s.nextHouseholdId;
     this.yearBirths = s.yearBirths ?? 0;
     this.yearDeaths = s.yearDeaths ?? 0;
@@ -4321,6 +4373,7 @@ export class Sim {
   /** Empty world. */
   reset(seed = CONFIG.seed) {
     this.lifeDay = -1;
+    this.limit = null;
     for (const r of this.regions.active()) this.post({ type: 'regionDeactivated', id: r.id });
     this.seed = seed;
     this.rng = new Rng(seed);

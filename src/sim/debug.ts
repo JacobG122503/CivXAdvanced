@@ -215,6 +215,18 @@ function townMenu(sim: Sim, id: number): DebugMenuMsg | null {
       ],
     });
   }
+  const L = sim.limit;
+  const here = { town: sim.label(r), state: sim.stateName(r), country: sim.countryName(r) };
+  const kinds: [string, string][] = [['none', 'Off'], ['town', here.town]];
+  if (here.state) kinds.push(['state', here.state]);
+  if (here.country) kinds.push(['country', here.country]);
+  // A limit set from another town stays unless changed here.
+  const elsewhere = !!L && !sim.inLimit(r);
+  if (elsewhere) kinds.push(['keep', L!.label]);
+  groups.push({
+    name: 'World limits',
+    actions: [act('limit', 'Keep people in an area', [sel('kind', 'Area', kinds, !L ? 'none' : elsewhere ? 'keep' : L.kind)])],
+  });
   groups.push({
     name: 'World economy',
     actions: [
@@ -399,7 +411,12 @@ function runPerson(sim: Sim, id: number, action: string, a: Args): string {
       if (!to) fail('No town by that name');
       if (to!.id === me.regionId) fail('They live there');
       if (me.state === 'MIGRATING') fail('Already moving');
-      beginMigration(sim, movingUnit(sim, me), to!, undefined, 0, WHY.FRESH);
+      sim.forceMove = true;
+      try {
+        beginMigration(sim, movingUnit(sim, me), to!, undefined, 0, WHY.FRESH);
+      } finally {
+        sim.forceMove = false;
+      }
       return `${name} is moving to ${sim.where(to!.id)}`;
     }
     case 'moveAway': {
@@ -875,6 +892,19 @@ function runTown(sim: Sim, id: number, action: string, a: Args): string {
     case 'inflation':
       m.inflation = n(a.pct, m.inflation * 100) / 100;
       return 'Done';
+    case 'limit': {
+      const kind = String(a.kind ?? 'none');
+      if (kind === 'keep') return sim.limit ? `People in ${sim.limit.label} stay in ${sim.limit.label}` : 'People move anywhere';
+      if (kind === 'none') {
+        sim.limit = null;
+        return 'People move anywhere';
+      }
+      if (kind !== 'town' && kind !== 'state' && kind !== 'country') fail('Unknown area');
+      const label = kind === 'town' ? sim.label(rr) : kind === 'state' ? sim.stateName(rr) : sim.countryName(rr);
+      if (!label) fail('Unknown area');
+      sim.limit = { kind: kind as 'town' | 'state' | 'country', country: sim.countryOf(rr), state: sim.stateName(rr), town: sim.townKey(rr), label };
+      return `People in ${label} stay in ${label}`;
+    }
   }
   return fail('Unknown action');
 }
