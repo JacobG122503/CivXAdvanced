@@ -140,9 +140,9 @@ view is in, so nothing happens on a blank map. It usually takes 2–3 s, mostly 
 - **Family tree** (from a person's panel): everyone they descend from, as far back as the world goes,
   above them (each person's parents right above them, however many ancestors there are); everyone
   descended from them below, branches packed as tightly as they fit; siblings and partners beside.
-  Someone with several partners sits between them (the first two right beside them, any more joined
-  by a bracket underneath); each couple's children hang from that couple's line, every family on a
-  line of its own. Where two lines of the family meet (relatives who had children together), the
+  Someone with several partners has one on their left and the rest on their right (the first two
+  right beside them, any more joined by a line over the top); each couple's children hang from the
+  couple (from the far partner for those joined over the top), every family on a line of its own. Where two lines of the family meet (relatives who had children together), the
   people drawn far apart get a tag naming the other ("♥ partner", "Father: …"); close by, a dashed
   arc. ★ = spawned, ♥ = favourite, border
   colour = sex, faded = died. Drag to pan, scroll to zoom (far out, spawned people

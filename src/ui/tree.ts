@@ -107,7 +107,7 @@ export function layout(msg: FamilyTreeMsg): Map<number, Placed> {
     while (stack.length) for (const k of nodes.get(stack.pop()!)?.kids ?? []) if (!isDesc.has(k) && nodes.has(k)) isDesc.add(k), stack.push(k);
   }
   // A descendant's unit: them with the partners they had children with (earliest first) and their
-  // latest partner, alternating left and right of them so the first two sit right beside them.
+  // latest partner, the first two right beside them.
   const units = new Map<number, number[]>();
   const unit = (id: number) => {
     let out = units.get(id);
@@ -121,7 +121,8 @@ export function layout(msg: FamilyTreeMsg): Map<number, Placed> {
     for (const c of kids) add(c.mother === id ? c.father : c.mother);
     add(n.partner);
     out = [id];
-    ps.forEach((p, i) => (i % 2 ? out!.unshift(p) : out!.push(p)));
+    // The second on the left, the rest on the right (the left stays clear for their siblings).
+    ps.forEach((p, i) => (i === 1 ? out!.unshift(p) : out!.push(p)));
     // With one partner, the person on the left.
     units.set(id, out);
     return out;
@@ -314,9 +315,24 @@ export function edges(pos: Map<number, Placed>): Edge[] {
     }
     return max - 1;
   };
-  // Couples: a bar between them when side by side; on the same row but apart, a bracket under the
-  // people between them; on different rows, a dashed arc. Their children hang from the middle.
+  // Couples: a bar between them when side by side, their children hanging from its middle; on the
+  // same row but apart (a third partner, say), a bracket over the people between them, their
+  // children hanging from the far partner; on different rows, a dashed arc.
   const anchor = new Map<string, [number, number]>();
+  // How many partners each person has here: the one with more is the one the others gather round.
+  const deg = new Map<number, number>();
+  const pairs = new Set<string>();
+  for (const p of pos.values()) {
+    const others = [p.n.partner, ...p.n.kids.map((k) => pos.get(k)).map((c) => c && (c.n.mother === p.n.id ? c.n.father : c.n.mother))];
+    for (const o of others) {
+      if (!o || !pos.has(o)) continue;
+      const k = o < p.n.id ? `${o}-${p.n.id}` : `${p.n.id}-${o}`;
+      if (pairs.has(k)) continue;
+      pairs.add(k);
+      deg.set(o, (deg.get(o) ?? 0) + 1);
+      deg.set(p.n.id, (deg.get(p.n.id) ?? 0) + 1);
+    }
+  }
   const seen = new Set<string>();
   const pairKey = (a: number, b: number) => (a < b ? `${a}-${b}` : `${b}-${a}`);
   const couple = (a: Placed, b: Placed) => {
@@ -328,9 +344,15 @@ export function edges(pos: Map<number, Placed>): Edge[] {
       add([l.x + W / 2, l.y, r.x - W / 2, r.y]);
       anchor.set(k, [(l.x + r.x) / 2, l.y]);
     } else if (l.y === r.y) {
-      const y = l.y + H / 2 + 9 + 7 * lane(`c${l.y}`, l.x, r.x, 3);
-      add([l.x, l.y + H / 2, l.x, y, r.x, y, r.x, r.y + H / 2]);
-      anchor.set(k, [(l.x + r.x) / 2, y]);
+      // Over the top, off-centre at both ends so it never runs into a line coming down to either.
+      const hub = (deg.get(l.n.id) ?? 0) >= (deg.get(r.n.id) ?? 0) ? l : r;
+      const other = hub === l ? r : l;
+      const dir = Math.sign(other.x - hub.x);
+      const hx = hub.x + (dir * W) / 4, ox = other.x - (dir * W) / 4;
+      const top = l.y - H / 2;
+      const y = top - 9 - 7 * lane(`k@${l.y}`, Math.min(hx, ox), Math.max(hx, ox), 3);
+      add([hx, top, hx, y, ox, y, ox, top]);
+      anchor.set(k, [other.x, other.y + H / 2]);
     } else if (far(l, r)) {
       tag(l, `♥ ${nm(r)}`, 1);
       tag(r, `♥ ${nm(l)}`, 1);
